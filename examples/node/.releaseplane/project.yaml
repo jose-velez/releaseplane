@@ -1,0 +1,22 @@
+version: 1
+project:
+  id: example-node
+  name: Example Node Service
+  defaultBranch: main
+  forge: local
+pipeline:
+  review:
+    provider: none
+    maxRepairIterations: 0
+  checks:
+    - id: test
+      name: Unit tests
+      run: npm test
+      runtime: host
+      timeoutSeconds: 300
+      required: true
+policy:
+  autonomy: validate
+  resourceWeight: 1
+  requireCleanTree: true
+

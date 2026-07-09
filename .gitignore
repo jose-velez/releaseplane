@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+.swiftpm/
+bin/
+dist/
+coverage/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.releaseplane/local.yaml
+

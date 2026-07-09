@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://releaseplane.dev/schemas/project-v1.json",
+  "title": "ReleasePlane Project Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project", "pipeline"],
+  "properties": {
+    "version": { "const": 1 },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "defaultBranch": { "type": "string", "default": "main" },
+        "forge": { "enum": ["local", "github"] }
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checks"],
+      "properties": {
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "enum": ["none", "codex"] },
+            "maxRepairIterations": { "type": "integer", "minimum": 0, "maximum": 10, "default": 3 }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/step" }
+        }
+      }
+    },
+    "deployments": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/deployment" }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "autonomy": { "enum": ["observe", "validate", "prepare", "ship", "autopilot"], "default": "ship" },
+        "resourceWeight": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+        "requireCleanTree": { "type": "boolean", "default": true }
+      }
+    }
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "run"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$" },
+        "name": { "type": "string" },
+        "run": { "type": "string", "minLength": 1 },
+        "needs": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "runtime": { "enum": ["host", "docker", "compose"], "default": "host" },
+        "image": { "type": "string" },
+        "composeService": { "type": "string" },
+        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 1800 },
+        "required": { "type": "boolean", "default": true }
+      }
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter"],
+      "properties": {
+        "adapter": { "enum": ["command", "ssh-systemd", "cloudflare-wrangler", "webhook"] },
+        "run": { "type": "string" },
+        "url": { "type": "string" },
+        "verify": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "approval": { "enum": ["never", "always", "policy"], "default": "policy" }
+      }
+    }
+  }
+}

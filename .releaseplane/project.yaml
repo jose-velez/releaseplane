@@ -1,0 +1,34 @@
+version: 1
+project:
+  id: releaseplane
+  name: ReleasePlane
+  defaultBranch: main
+  forge: local
+pipeline:
+  review:
+    provider: codex
+    maxRepairIterations: 2
+  checks:
+    - id: go-test
+      name: Go tests with race detector
+      run: go test -race ./...
+      timeoutSeconds: 900
+    - id: go-vet
+      name: Go vet
+      run: go vet ./...
+      needs: [go-test]
+      timeoutSeconds: 600
+    - id: swift-test
+      name: Swift menu app tests
+      run: swift test --disable-sandbox --package-path apps/macos
+      timeoutSeconds: 900
+    - id: swift-release
+      name: Swift release build
+      run: swift build --disable-sandbox -c release --package-path apps/macos
+      needs: [swift-test]
+      timeoutSeconds: 900
+policy:
+  autonomy: validate
+  resourceWeight: 2
+  requireCleanTree: true
+
