@@ -15,10 +15,11 @@ type Manifest struct {
 }
 
 type Project struct {
-	ID            string `json:"id" yaml:"id"`
-	Name          string `json:"name" yaml:"name"`
-	DefaultBranch string `json:"defaultBranch" yaml:"defaultBranch"`
-	Forge         Forge  `json:"forge,omitempty" yaml:"forge,omitempty"`
+	ID            string   `json:"id" yaml:"id"`
+	Name          string   `json:"name" yaml:"name"`
+	DefaultBranch string   `json:"defaultBranch" yaml:"defaultBranch"`
+	Forge         Forge    `json:"forge,omitempty" yaml:"forge,omitempty"`
+	ToolPaths     []string `json:"toolPaths,omitempty" yaml:"toolPaths,omitempty"`
 }
 
 type Forge string
@@ -56,6 +57,7 @@ type Step struct {
 	Env            map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
 	Secrets        map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Network        bool              `json:"network" yaml:"network"`
+	Trusted        bool              `json:"trusted" yaml:"trusted"`
 	Proof          Proof             `json:"proof,omitempty" yaml:"proof,omitempty"`
 	TimeoutSeconds int               `json:"timeoutSeconds" yaml:"timeoutSeconds"`
 	Required       bool              `json:"required" yaml:"required"`
@@ -82,14 +84,15 @@ const (
 )
 
 type Deployment struct {
-	Adapter      DeploymentAdapter `json:"adapter" yaml:"adapter"`
-	Run          string            `json:"run,omitempty" yaml:"run,omitempty"`
-	URL          string            `json:"url,omitempty" yaml:"url,omitempty"`
-	Verify       []Step            `json:"verify,omitempty" yaml:"verify,omitempty"`
-	Approval     Approval          `json:"approval" yaml:"approval"`
-	Secrets      map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
-	AppID        string            `json:"appId,omitempty" yaml:"appId,omitempty"`
-	ForceRebuild bool              `json:"forceRebuild,omitempty" yaml:"forceRebuild,omitempty"`
+	Adapter        DeploymentAdapter `json:"adapter" yaml:"adapter"`
+	Run            string            `json:"run,omitempty" yaml:"run,omitempty"`
+	URL            string            `json:"url,omitempty" yaml:"url,omitempty"`
+	Verify         []Step            `json:"verify,omitempty" yaml:"verify,omitempty"`
+	Approval       Approval          `json:"approval" yaml:"approval"`
+	Secrets        map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	AppID          string            `json:"appId,omitempty" yaml:"appId,omitempty"`
+	ForceRebuild   bool              `json:"forceRebuild,omitempty" yaml:"forceRebuild,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds" yaml:"timeoutSeconds"`
 }
 
 type DeploymentAdapter string

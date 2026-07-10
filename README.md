@@ -8,7 +8,7 @@ agent review -> repair loop -> isolated checks -> PR/status -> approval -> nativ
 
 One daemon manages multiple repositories concurrently. The first client is a native macOS menu-bar app, and the same engine is available through a CLI, loopback API, and MCP server.
 
-> Status: v0.1.0-beta.1. The v1 manifest is strict, but interfaces may still change before v0.1.0.
+> Status: v0.1.0-beta.2. The v1 manifest is strict, but interfaces may still change before v0.1.0.
 
 ## What works today
 
@@ -61,6 +61,16 @@ In another terminal:
 ./bin/releaseplane run validate --project your-project-id --wait
 ```
 
+To keep ReleasePlane policy outside a target repository, register an operator-owned profile instead:
+
+```bash
+./bin/releaseplane project add \
+  --profile /path/to/operator-profiles/my-service.yaml \
+  /path/to/repository
+```
+
+External profiles support project-specific host tool paths plus narrowly scoped `trusted: true` post-deployment host verification such as SSH revision proof. Pre-merge checks remain sandboxed. Profiles stay digest-approved and Git-identity-bound, and must live outside the target repository.
+
 Build the native app bundle:
 
 ```bash
@@ -72,6 +82,8 @@ open dist/ReleasePlane.app
 
 The app contains the daemon and starts it when needed. State, the loopback API token, worktrees, and redacted run evidence live under `~/.releaseplane` by default.
 
+When a selected repository or external profile is under macOS-protected Desktop, Documents, Downloads, network, or removable storage, macOS asks for folder access once. This is an operating-system file-access grant, not a ReleasePlane release approval; Review, Validate, and Ship keep their normal policy behavior after it is granted.
+
 ## GitHub Actions onboarding
 
 `releaseplane init --from-github-actions` converts portable `run:` commands and literal job/step environment values. Imported hosted commands keep explicit network access and are serialized because they share one local worktree. Checkout is already supplied by ReleasePlane.
@@ -80,7 +92,7 @@ The generated parity report calls out conditions, schedules, toolchain setup, ma
 
 ## Project manifest
 
-Each repository owns `.releaseplane/project.yaml`. A minimal Go project looks like:
+Each project uses either a repository-owned `.releaseplane/project.yaml` or an approved external local profile. A minimal Go project looks like:
 
 ```yaml
 version: 1

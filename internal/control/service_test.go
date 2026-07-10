@@ -227,6 +227,283 @@ func TestChangedManifestRequiresReapproval(t *testing.T) {
 	}
 }
 
+func TestExternalProfileExecutesSandboxedStepWithPinnedTools(t *testing.T) {
+	repository := fixtureRepositoryWithoutManifest(t)
+	profilePath := fixtureExternalProfile(t, "printf external-profile", false)
+	toolPath := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(toolPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profileData, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileData = []byte(strings.Replace(string(profileData), "  forge: local", "  forge: local\n  toolPaths:\n    - "+toolPath, 1))
+	profileData = []byte(strings.Replace(string(profileData), "      timeoutSeconds: 10", "      env: {}\n      timeoutSeconds: 10", 1))
+	if err := os.WriteFile(profilePath, profileData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service, database := fixtureService(t)
+	service.SandboxHostChecks = true
+	capture := &capturingExecutor{}
+	service.Executor = capture
+
+	project, err := service.RegisterProjectWithProfile(context.Background(), repository, profilePath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projectMetadata ProjectMetadata
+	if err := json.Unmarshal(project.Payload, &projectMetadata); err != nil {
+		t.Fatal(err)
+	}
+	canonicalProfilePath, err := filepath.EvalSymlinks(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectMetadata.ManifestSource != ManifestSourceLocalProfile || projectMetadata.ProfilePath != canonicalProfilePath || project.ManifestPath != canonicalProfilePath {
+		t.Fatalf("external profile binding = project %#v metadata %#v", project, projectMetadata)
+	}
+
+	created, err := service.CreateRun(context.Background(), CreateRunInput{ProjectID: project.ID, Intent: "validate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runMetadata RunMetadata
+	if err := json.Unmarshal(created.Payload, &runMetadata); err != nil {
+		t.Fatal(err)
+	}
+	if runMetadata.ManifestSource != ManifestSourceLocalProfile || runMetadata.ProfilePath != canonicalProfilePath || runMetadata.ManifestSnapshot == "" {
+		t.Fatalf("run profile snapshot = %#v", runMetadata)
+	}
+	completed := waitForRun(t, database, created.ID)
+	if completed.Status != store.RunStatusSucceeded {
+		t.Fatalf("run = %+v", completed)
+	}
+	steps := capture.Steps()
+	if len(steps) != 1 {
+		t.Fatalf("captured steps = %#v", steps)
+	}
+	step := steps[0]
+	if step.Command != "printf external-profile" || !step.Sandbox.Enabled {
+		t.Fatalf("external profile step boundary = %#v", step)
+	}
+	if step.Environment["RELEASEPLANE_REPOSITORY_PATH"] != project.RepositoryPath || step.Environment["RELEASEPLANE_HEAD_SHA"] == "" {
+		t.Fatalf("trusted step provenance environment = %#v", step.Environment)
+	}
+	if step.InheritEnvironment != nil {
+		t.Fatalf("sandboxed step inherited privileged environment: %#v", step.InheritEnvironment)
+	}
+	if got, want := strings.Join(step.ToolPaths, ","), toolPath; got != want {
+		t.Fatalf("step tool paths = %q, want %q", got, want)
+	}
+}
+
+func TestChangedExternalProfileRequiresReapprovalForNewRun(t *testing.T) {
+	repository := fixtureRepositoryWithoutManifest(t)
+	profilePath := fixtureExternalProfile(t, "true", false)
+	service, _ := fixtureService(t)
+	project, err := service.RegisterProjectWithProfile(context.Background(), repository, profilePath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(profilePath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString("\n# changed\n")
+	_ = file.Close()
+	if _, err := service.CreateRun(context.Background(), CreateRunInput{ProjectID: project.ID, Intent: "validate"}); err == nil || !strings.Contains(err.Error(), "new or changed") {
+		t.Fatalf("CreateRun() error = %v", err)
+	}
+}
+
+func TestQueuedExternalProfileUsesFrozenApprovedSnapshot(t *testing.T) {
+	repository := fixtureRepositoryWithoutManifest(t)
+	profilePath := fixtureExternalProfile(t, "true", false)
+	root := t.TempDir()
+	database, err := store.Open(filepath.Join(root, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	scheduler := engine.NewScheduler(1)
+	blockStarted := make(chan struct{})
+	releaseBlock := make(chan struct{})
+	blockDone := make(chan error, 1)
+	go func() {
+		blockDone <- scheduler.Execute(context.Background(), engine.Job{ProjectID: "blocker", Weight: 1, Run: func(context.Context) error {
+			close(blockStarted)
+			<-releaseBlock
+			return nil
+		}})
+	}()
+	<-blockStarted
+	service := NewService(database, scheduler, worktree.Manager{Root: filepath.Join(root, "worktrees")}, filepath.Join(root, "runs"))
+	service.SandboxHostChecks = false
+	project, err := service.RegisterProjectWithProfile(context.Background(), repository, profilePath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := service.CreateRun(context.Background(), CreateRunInput{ProjectID: project.ID, Intent: "validate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "replacement-profile-ran")
+	data, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "run: true", "run: touch "+marker, 1))
+	if err := os.WriteFile(profilePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateRun(context.Background(), CreateRunInput{ProjectID: project.ID, Intent: "validate"}); err == nil {
+		t.Fatal("changed profile created a new run without reapproval")
+	}
+	close(releaseBlock)
+	if err := <-blockDone; err != nil {
+		t.Fatal(err)
+	}
+	completed := waitForRun(t, database, created.ID)
+	if completed.Status != store.RunStatusSucceeded {
+		t.Fatalf("run = %+v", completed)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("queued run executed replacement profile: %v", err)
+	}
+}
+
+func TestManifestTrustBoundary(t *testing.T) {
+	if got := normalizedManifestSource(""); got != ManifestSourceRepository {
+		t.Fatalf("legacy manifest source = %q", got)
+	}
+	repository := fixtureRepository(t, "true")
+	manifestPath := filepath.Join(repository, ".releaseplane", "project.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), "run: true", "run: true\n      trusted: true", 1))
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCommand(t, repository, "git", "add", ".releaseplane/project.yaml")
+	runCommand(t, repository, "git", "commit", "--amend", "--no-edit", "-q")
+	service, _ := fixtureService(t)
+	if _, err := service.RegisterProject(context.Background(), repository, true); err == nil || !strings.Contains(err.Error(), "deployment verification") {
+		t.Fatalf("repository trusted step registration error = %v", err)
+	}
+
+	profileRepository := fixtureRepositoryWithoutManifest(t)
+	profilePath := fixtureExternalProfile(t, "true", true)
+	profileData, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileData = []byte(strings.Replace(string(profileData), "trusted: true", "trusted: true\n      runtime: docker\n      image: node:24-alpine", 1))
+	if err := os.WriteFile(profilePath, profileData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), profileRepository, profilePath, true); err == nil || !strings.Contains(err.Error(), "deployment verification") {
+		t.Fatalf("trusted Docker profile registration error = %v", err)
+	}
+
+	verificationManifest, err := config.Parse([]byte(`version: 1
+project:
+  id: trusted-verification
+  name: Trusted Verification
+  defaultBranch: main
+  forge: github
+pipeline:
+  checks: []
+deployments:
+  production:
+    adapter: command
+    run: "true"
+    verify:
+      - id: revision
+        run: "true"
+        trusted: true
+        proof: revision
+policy:
+  autonomy: ship
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateManifestSource(verificationManifest, ManifestSourceRepository); err == nil || !strings.Contains(err.Error(), "verify[0].trusted") {
+		t.Fatalf("repository trusted verification error = %v", err)
+	}
+	if err := validateManifestSource(verificationManifest, ManifestSourceLocalProfile); err != nil {
+		t.Fatalf("local trusted verification rejected: %v", err)
+	}
+	verificationManifest.Project.ToolPaths = []string{"/usr/bin"}
+	if err := validateManifestSource(verificationManifest, ManifestSourceRepository); err == nil || !strings.Contains(err.Error(), "project.toolPaths") {
+		t.Fatalf("repository tool path error = %v", err)
+	}
+	verificationManifest.Project.ToolPaths = nil
+	deployment := verificationManifest.Deployments["production"]
+	deployment.Verify[0].Runtime = config.RuntimeDocker
+	deployment.Verify[0].Image = "node:24-alpine"
+	verificationManifest.Deployments["production"] = deployment
+	if err := validateManifestSource(verificationManifest, ManifestSourceLocalProfile); err == nil || !strings.Contains(err.Error(), "host runtime") {
+		t.Fatalf("local trusted Docker verification error = %v", err)
+	}
+}
+
+func TestCanonicalLocalProfileBoundary(t *testing.T) {
+	repository := fixtureRepository(t, "true")
+	inside := filepath.Join(repository, "operator-profile.yaml")
+	data, err := os.ReadFile(filepath.Join(repository, ".releaseplane", "project.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inside, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service, _ := fixtureService(t)
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, inside, true); err == nil || !strings.Contains(err.Error(), "outside repository") {
+		t.Fatalf("inside profile registration error = %v", err)
+	}
+	symlink := filepath.Join(t.TempDir(), "profile-link.yaml")
+	if err := os.Symlink(inside, symlink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, symlink, true); err == nil || !strings.Contains(err.Error(), "outside repository") {
+		t.Fatalf("inside symlink profile registration error = %v", err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, t.TempDir(), true); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("directory profile registration error = %v", err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, filepath.Join(t.TempDir(), "missing.yaml"), true); err == nil || !strings.Contains(err.Error(), "resolve local profile path") {
+		t.Fatalf("missing profile registration error = %v", err)
+	}
+	toolProfile := fixtureExternalProfile(t, "true", false)
+	toolProfileData, err := os.ReadFile(toolProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolProfileData = []byte(strings.Replace(string(toolProfileData), "  forge: local", "  forge: local\n  toolPaths:\n    - "+repository, 1))
+	if err := os.WriteFile(toolProfile, toolProfileData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, toolProfile, true); err == nil || !strings.Contains(err.Error(), "must be outside the repository") {
+		t.Fatalf("repository-controlled tool path error = %v", err)
+	}
+	nonBinProfile := fixtureExternalProfile(t, "true", false)
+	nonBinData, err := os.ReadFile(nonBinProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonBinData = []byte(strings.Replace(string(nonBinData), "  forge: local", "  forge: local\n  toolPaths:\n    - "+t.TempDir(), 1))
+	if err := os.WriteFile(nonBinProfile, nonBinData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RegisterProjectWithProfile(context.Background(), repository, nonBinProfile, true); err == nil || !strings.Contains(err.Error(), "dedicated bin directory") {
+		t.Fatalf("broad tool path error = %v", err)
+	}
+}
+
 func TestRegisterProjectCanRevokeApproval(t *testing.T) {
 	repository := fixtureRepository(t, "true")
 	service, _ := fixtureService(t)
@@ -280,6 +557,38 @@ func TestCreateRunSnapshotsRepositoryAndProjectIdentity(t *testing.T) {
 	completed := waitForRun(t, database, created.ID)
 	if completed.Status != store.RunStatusSucceeded {
 		t.Fatalf("run = %+v", completed)
+	}
+}
+
+func TestDetachedWorktreeUsesExactHeadAndCreatesShipBranch(t *testing.T) {
+	repository := fixtureRepository(t, "true")
+	runCommand(t, repository, "git", "checkout", "--detach", "-q")
+	service, _ := fixtureService(t)
+	project, err := service.RegisterProject(context.Background(), repository, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHead := strings.TrimSpace(runCommandOutput(t, repository, "git", "rev-parse", "HEAD"))
+	branch, head, err := service.resolveRunRevision(context.Background(), project, CreateRunInput{Intent: "validate"}, "run_1234567890abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch != "HEAD" || head != wantHead {
+		t.Fatalf("detached Validate target = %q %q, want HEAD %q", branch, head, wantHead)
+	}
+	branch, head, err = service.resolveRunRevision(context.Background(), project, CreateRunInput{Intent: "ship"}, "run_1234567890abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch != "releaseplane/candidate-"+wantHead[:12]+"-12345678" || head != wantHead {
+		t.Fatalf("detached Ship target = %q %q, want candidate for %q", branch, head, wantHead)
+	}
+	retryBranch, retryHead, err := service.resolveRunRevision(context.Background(), project, CreateRunInput{Intent: "ship"}, "run_abcdef1234567890")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retryBranch == branch || retryHead != wantHead {
+		t.Fatalf("detached Ship retry target = %q %q, first branch %q", retryBranch, retryHead, branch)
 	}
 }
 
@@ -497,6 +806,9 @@ func TestHostSandboxPolicyDoesNotExposeGitMetadata(t *testing.T) {
 	}
 	if got := hostSandboxPolicy(false, config.Step{Runtime: config.RuntimeHost}, worktreeDirectory); got.Enabled {
 		t.Fatalf("disabled fixture sandbox = %#v", got)
+	}
+	if got := hostSandboxPolicy(true, config.Step{Runtime: config.RuntimeHost, Trusted: true}, worktreeDirectory); got.Enabled {
+		t.Fatalf("trusted post-deployment verification was sandboxed: %#v", got)
 	}
 }
 
@@ -948,6 +1260,75 @@ func TestDigitalOceanAppDeploymentCommand(t *testing.T) {
 	}
 }
 
+func TestDeploymentCommandUsesConfiguredTimeout(t *testing.T) {
+	repository := fixtureRepository(t, "true")
+	service, database := fixtureService(t)
+	project, err := service.RegisterProject(context.Background(), repository, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := database.CreateRun(context.Background(), store.Run{
+		ID: "timeout-run", ProjectID: project.ID, Status: store.RunStatusQueued,
+	}, store.Step{
+		RunID: "timeout-run", ID: "deploy:production", Name: "Deploy production",
+		Status: store.StepStatusQueued, Required: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := &capturingExecutor{}
+	service.Executor = capture
+	_, err = service.runDeployment(context.Background(), run, worktree.Checkout{Path: repository}, "production", config.Deployment{
+		Adapter: config.DeploymentAdapterCommand, Run: "true", TimeoutSeconds: 4321,
+	}, []string{"/opt/project/bin"}, "deployment-id", "deployment-sha", "tested-tree", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := capture.Steps()
+	if len(steps) != 1 || steps[0].Timeout != 4321*time.Second || strings.Join(steps[0].ToolPaths, ",") != "/opt/project/bin" {
+		t.Fatalf("deployment steps = %#v", steps)
+	}
+}
+
+func TestLegacyRunSnapshotDefaultsDeploymentTimeout(t *testing.T) {
+	manifest, err := config.Parse([]byte(`version: 1
+project:
+  id: legacy-project
+  name: Legacy Project
+  defaultBranch: main
+  forge: github
+pipeline:
+  checks: []
+deployments:
+  production:
+    adapter: command
+    run: "true"
+    verify:
+      - id: revision
+        run: "true"
+        proof: revision
+policy:
+  autonomy: ship
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment := manifest.Deployments["production"]
+	deployment.TimeoutSeconds = 0
+	manifest.Deployments["production"] = deployment
+	metadata := RunMetadata{
+		HeadSHA: "head", RepositoryPath: "/tmp/repository", OriginIdentity: "origin",
+		Forge: "github", ProjectVersion: "version", ManifestVersion: 1,
+		ManifestDigest: "digest", Manifest: manifest,
+	}
+	if err := validateRunMetadata(metadata); err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest.Deployments["production"].TimeoutSeconds; got != 1800 {
+		t.Fatalf("legacy deployment timeout = %d, want 1800", got)
+	}
+}
+
 func TestAutonomyPreventsUnauthorizedShipping(t *testing.T) {
 	for _, autonomy := range []config.Autonomy{config.AutonomyObserve, config.AutonomyValidate, config.AutonomyPrepare} {
 		if err := authorizeIntent(autonomy, "ship"); err == nil {
@@ -1041,6 +1422,27 @@ type cancellationExecutor struct {
 	finished chan struct{}
 }
 
+type capturingExecutor struct {
+	mu    sync.Mutex
+	steps []engine.Step
+}
+
+func (e *capturingExecutor) Run(_ context.Context, step engine.Step, _ io.Writer) engine.StepResult {
+	e.mu.Lock()
+	e.steps = append(e.steps, step)
+	e.mu.Unlock()
+	return engine.StepResult{
+		StepID: step.ID, Status: engine.StepSucceeded, ExitCode: 0,
+		StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC(),
+	}
+}
+
+func (e *capturingExecutor) Steps() []engine.Step {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]engine.Step(nil), e.steps...)
+}
+
 func (e *cancellationExecutor) Run(ctx context.Context, step engine.Step, _ io.Writer) engine.StepResult {
 	e.once.Do(func() { close(e.started) })
 	<-ctx.Done()
@@ -1098,6 +1500,47 @@ policy:
 	runCommand(t, repository, "git", "add", ".")
 	runCommand(t, repository, "git", "commit", "-qm", "fixture")
 	return repository
+}
+
+func fixtureRepositoryWithoutManifest(t *testing.T) string {
+	t.Helper()
+	repository := fixtureRepository(t, "true")
+	runCommand(t, repository, "git", "rm", "-qr", ".releaseplane")
+	runCommand(t, repository, "git", "commit", "-qm", "remove repository manifest")
+	return repository
+}
+
+func fixtureExternalProfile(t *testing.T, checkCommand string, trusted bool) string {
+	t.Helper()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "project.yaml")
+	trustedLine := ""
+	if trusted {
+		trustedLine = "\n      trusted: true"
+	}
+	manifest := `version: 1
+project:
+  id: fixture-project
+  name: Fixture Project
+  defaultBranch: main
+  forge: local
+pipeline:
+  review:
+    provider: none
+  checks:
+    - id: test
+      name: Test
+      run: ` + checkCommand + trustedLine + `
+      timeoutSeconds: 10
+policy:
+  autonomy: validate
+  resourceWeight: 1
+  requireCleanTree: true
+`
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func configureGitHubShipDeployment(t *testing.T, repository, deploymentYAML string) *githubFixtureRunner {
@@ -1277,6 +1720,17 @@ func runCommand(t *testing.T, directory, command string, arguments ...string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%s failed: %v\n%s", command, err, output)
 	}
+}
+
+func runCommandOutput(t *testing.T, directory, command string, arguments ...string) string {
+	t.Helper()
+	cmd := exec.Command(command, arguments...)
+	cmd.Dir = directory
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", command, err, output)
+	}
+	return string(output)
 }
 
 func waitForRun(t *testing.T, database *store.Store, runID string) store.Run {

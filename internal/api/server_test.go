@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -70,6 +72,94 @@ func TestCreateRunRejectsTrailingJSON(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestProjectAPIRegistersExternalProfile(t *testing.T) {
+	repository := t.TempDir()
+	for _, arguments := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"config", "user.email", "releaseplane@example.invalid"},
+		{"config", "user.name", "ReleasePlane Test"},
+	} {
+		command := exec.Command("git", arguments...)
+		command.Dir = repository
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", arguments, err, output)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repository, "README.md"), []byte("fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, arguments := range [][]string{{"add", "README.md"}, {"commit", "-qm", "fixture"}} {
+		command := exec.Command("git", arguments...)
+		command.Dir = repository
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", arguments, err, output)
+		}
+	}
+	profilePath := filepath.Join(t.TempDir(), "project.yaml")
+	profile := `version: 1
+project:
+  id: api-profile
+  name: API Profile
+  defaultBranch: main
+  forge: local
+pipeline:
+  checks: []
+policy:
+  autonomy: validate
+`
+	if err := os.WriteFile(profilePath, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	server := fixtureAPIServer(t)
+	body, _ := json.Marshal(map[string]any{"path": repository, "profilePath": profilePath, "approve": true})
+	request := httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var created ProjectDTO
+	if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	canonicalProfile, err := filepath.EvalSymlinks(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ManifestSource != "local-profile" || created.ProfilePath != canonicalProfile || !created.Approved {
+		t.Fatalf("created project = %#v", created)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/v1/projects", nil)
+	request.Header.Set("Authorization", "Bearer test-token")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	var listed struct {
+		Projects []ProjectDTO `json:"projects"`
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", response.Code, response.Body.String())
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Projects) != 1 || listed.Projects[0].ManifestSource != "local-profile" || listed.Projects[0].ProfilePath != canonicalProfile {
+		t.Fatalf("listed projects = %#v", listed.Projects)
+	}
+
+	missingProfile := filepath.Join(t.TempDir(), "missing.yaml")
+	body, _ = json.Marshal(map[string]any{"path": repository, "profilePath": missingProfile, "approve": true})
+	request = httptest.NewRequest(http.MethodPost, "/v1/projects", bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("missing profile status = %d body=%s", response.Code, response.Body.String())
 	}
 }
 

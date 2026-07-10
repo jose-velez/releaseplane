@@ -44,3 +44,21 @@ func TestDaemonLockPrecedesStateInitialization(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectRegistrationRequestCanonicalizesClientPaths(t *testing.T) {
+	request, err := projectRegistrationRequest(".", "../operator-profile.yaml", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRepository, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProfile, err := filepath.Abs("../operator-profile.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request["path"] != wantRepository || request["profilePath"] != wantProfile || request["approve"] != false {
+		t.Fatalf("registration request = %#v", request)
+	}
+}

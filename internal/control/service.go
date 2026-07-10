@@ -57,26 +57,40 @@ type CreateRunInput struct {
 }
 
 type RunMetadata struct {
-	Intent          string           `json:"intent"`
-	Branch          string           `json:"branch"`
-	Environment     string           `json:"environment"`
-	RequestedBy     string           `json:"requestedBy,omitempty"`
-	ForceApproval   bool             `json:"forceApproval,omitempty"`
-	HeadSHA         string           `json:"headSha"`
-	RepositoryPath  string           `json:"repositoryPath"`
-	OriginIdentity  string           `json:"originIdentity"`
-	Forge           string           `json:"forge"`
-	ProjectVersion  string           `json:"projectVersion"`
-	ManifestVersion int              `json:"manifestVersion"`
-	ManifestDigest  string           `json:"manifestDigest"`
-	Manifest        *config.Manifest `json:"manifest"`
+	Intent           string           `json:"intent"`
+	Branch           string           `json:"branch"`
+	Environment      string           `json:"environment"`
+	RequestedBy      string           `json:"requestedBy,omitempty"`
+	ForceApproval    bool             `json:"forceApproval,omitempty"`
+	HeadSHA          string           `json:"headSha"`
+	RepositoryPath   string           `json:"repositoryPath"`
+	OriginIdentity   string           `json:"originIdentity"`
+	Forge            string           `json:"forge"`
+	ProjectVersion   string           `json:"projectVersion"`
+	ManifestVersion  int              `json:"manifestVersion"`
+	ManifestDigest   string           `json:"manifestDigest"`
+	ManifestSource   ManifestSource   `json:"manifestSource,omitempty"`
+	ProfilePath      string           `json:"profilePath,omitempty"`
+	ManifestSnapshot string           `json:"manifestSnapshot,omitempty"`
+	Manifest         *config.Manifest `json:"manifest"`
 }
 
 type ProjectMetadata struct {
-	Approved       bool     `json:"approved"`
-	ManifestDigest string   `json:"manifestDigest"`
-	Environments   []string `json:"environments,omitempty"`
+	Approved       bool           `json:"approved"`
+	ManifestDigest string         `json:"manifestDigest"`
+	ManifestSource ManifestSource `json:"manifestSource,omitempty"`
+	ProfilePath    string         `json:"profilePath,omitempty"`
+	Environments   []string       `json:"environments,omitempty"`
 }
+
+// ManifestSource records who controls the approved release policy. Existing
+// registrations without this field remain repository-backed for compatibility.
+type ManifestSource string
+
+const (
+	ManifestSourceRepository   ManifestSource = "repository"
+	ManifestSourceLocalProfile ManifestSource = "local-profile"
+)
 
 type StepEvidence struct {
 	ExitCode     int                  `json:"exitCode,omitempty"`
@@ -122,27 +136,65 @@ func NewServiceContext(parent context.Context, database *store.Store, scheduler 
 }
 
 func (s *Service) RegisterProject(ctx context.Context, root string, approve bool) (store.Project, error) {
+	return s.RegisterProjectWithProfile(ctx, root, "", approve)
+}
+
+// RegisterProjectWithProfile registers a repository against either its
+// committed manifest or an operator-owned profile stored outside the source
+// tree. Local profiles are the only manifests allowed to declare pinned host
+// tools or trusted post-deployment verification because their digest and path
+// are approved locally.
+func (s *Service) RegisterProjectWithProfile(ctx context.Context, root, profilePath string, approve bool) (store.Project, error) {
+	if !filepath.IsAbs(root) {
+		return store.Project{}, fmt.Errorf("%w: project repository path must be absolute", store.ErrInvalid)
+	}
+	if profilePath != "" && !filepath.IsAbs(profilePath) {
+		return store.Project{}, fmt.Errorf("%w: local profile path must be absolute", store.ErrInvalid)
+	}
 	identity, err := s.Worktrees.Identity(ctx, root)
 	if err != nil {
-		return store.Project{}, err
+		return store.Project{}, fmt.Errorf("%w: %v", store.ErrInvalid, err)
 	}
 	absolute := identity.CanonicalPath
-	manifest, digest, err := loadManifest(absolute)
+	manifestSource := ManifestSourceRepository
+	manifestPath := config.ManifestPath(absolute)
+	if strings.TrimSpace(profilePath) != "" {
+		manifestSource = ManifestSourceLocalProfile
+		manifestPath, err = canonicalLocalProfilePath(absolute, profilePath)
+		if err != nil {
+			return store.Project{}, fmt.Errorf("%w: %v", store.ErrInvalid, err)
+		}
+	}
+	manifest, digest, err := loadManifestFile(manifestPath)
 	if err != nil {
-		return store.Project{}, err
+		return store.Project{}, fmt.Errorf("%w: %v", store.ErrInvalid, err)
+	}
+	if err := validateManifestSource(manifest, manifestSource); err != nil {
+		return store.Project{}, fmt.Errorf("%w: %v", store.ErrInvalid, err)
+	}
+	if manifestSource == ManifestSourceLocalProfile {
+		if err := validateLocalProfileToolPaths(manifest, absolute); err != nil {
+			return store.Project{}, fmt.Errorf("%w: %v", store.ErrInvalid, err)
+		}
 	}
 	environments := make([]string, 0, len(manifest.Deployments))
 	for environment := range manifest.Deployments {
 		environments = append(environments, environment)
 	}
 	sort.Strings(environments)
-	metadata := ProjectMetadata{Approved: approve, ManifestDigest: digest, Environments: environments}
+	metadata := ProjectMetadata{
+		Approved: approve, ManifestDigest: digest, ManifestSource: manifestSource,
+		Environments: environments,
+	}
+	if manifestSource == ManifestSourceLocalProfile {
+		metadata.ProfilePath = manifestPath
+	}
 	payload, _ := json.Marshal(metadata)
 	project := store.Project{
 		ID:             manifest.Project.ID,
 		Name:           manifest.Project.Name,
 		RepositoryPath: absolute,
-		ManifestPath:   config.ManifestPath(absolute),
+		ManifestPath:   manifestPath,
 		DefaultBranch:  manifest.Project.DefaultBranch,
 		Forge:          string(manifest.Project.Forge),
 		Payload:        payload,
@@ -167,22 +219,11 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (store.Ru
 	if err != nil {
 		return store.Run{}, err
 	}
-	branch := input.Branch
-	if branch == "" {
-		branch, _ = s.Worktrees.CurrentBranch(ctx, project.RepositoryPath)
-	}
-	if branch == "" {
-		branch = project.DefaultBranch
-	}
-	headSHA, err := s.Worktrees.ResolveRevision(ctx, project.RepositoryPath, branch)
+	runID, err := newID("run")
 	if err != nil {
 		return store.Run{}, err
 	}
-	manifestData, err := s.Worktrees.ReadFileAtRevision(ctx, project.RepositoryPath, headSHA, config.ProjectManifestRelativePath)
-	if err != nil {
-		return store.Run{}, err
-	}
-	manifest, digest, err := parseManifest(manifestData)
+	branch, headSHA, err := s.resolveRunRevision(ctx, project, input, runID)
 	if err != nil {
 		return store.Run{}, err
 	}
@@ -190,8 +231,25 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (store.Ru
 	if err := json.Unmarshal(project.Payload, &projectMetadata); err != nil {
 		return store.Run{}, fmt.Errorf("decode project approval: %w", err)
 	}
+	manifestSource := normalizedManifestSource(projectMetadata.ManifestSource)
+	manifest, digest, manifestData, err := s.loadApprovedManifest(ctx, project, projectMetadata, headSHA)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if err := validateManifestSource(manifest, manifestSource); err != nil {
+		return store.Run{}, err
+	}
+	if manifestSource == ManifestSourceLocalProfile {
+		if err := validateLocalProfileToolPaths(manifest, project.RepositoryPath); err != nil {
+			return store.Run{}, err
+		}
+	}
 	if !projectMetadata.Approved || projectMetadata.ManifestDigest != digest {
-		return store.Run{}, fmt.Errorf("project manifest at %s is new or changed; add the project again to approve digest %s", headSHA, digest)
+		location := headSHA
+		if manifestSource == ManifestSourceLocalProfile {
+			location = projectMetadata.ProfilePath
+		}
+		return store.Run{}, fmt.Errorf("project manifest at %s is new or changed; add the project again to approve digest %s", location, digest)
 	}
 	if project.Forge != string(manifest.Project.Forge) {
 		return store.Run{}, fmt.Errorf("project forge changed from %q to %q; add the project again before creating a run", project.Forge, manifest.Project.Forge)
@@ -231,13 +289,13 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (store.Ru
 		HeadSHA: headSHA, RepositoryPath: repositoryIdentity.CanonicalPath,
 		OriginIdentity: repositoryIdentity.OriginIdentity, Forge: project.Forge,
 		ProjectVersion: projectVersion(project), ManifestVersion: manifest.Version,
-		ManifestDigest: digest, Manifest: manifest,
+		ManifestDigest: digest, ManifestSource: manifestSource,
+		ProfilePath: projectMetadata.ProfilePath, Manifest: manifest,
+	}
+	if manifestSource == ManifestSourceLocalProfile {
+		metadata.ManifestSnapshot = string(manifestData)
 	}
 	payload, _ := json.Marshal(metadata)
-	runID, err := newID("run")
-	if err != nil {
-		return store.Run{}, err
-	}
 	steps := buildStoreSteps(runID, input.Intent, environment, manifest)
 	run, err := s.Store.CreateRun(ctx, store.Run{
 		ID:        runID,
@@ -253,6 +311,39 @@ func (s *Service) CreateRun(ctx context.Context, input CreateRunInput) (store.Ru
 	_ = s.appendEvent(ctx, project.ID, run.ID, "run.queued", metadata)
 	s.start(run.ID)
 	return run, nil
+}
+
+func (s *Service) resolveRunRevision(ctx context.Context, project store.Project, input CreateRunInput, runID string) (string, string, error) {
+	branch := strings.TrimSpace(input.Branch)
+	if branch != "" {
+		headSHA, err := s.Worktrees.ResolveRevision(ctx, project.RepositoryPath, branch)
+		return branch, headSHA, err
+	}
+	currentBranch, err := s.Worktrees.CurrentBranch(ctx, project.RepositoryPath)
+	if err != nil {
+		return "", "", err
+	}
+	if currentBranch != "" {
+		headSHA, err := s.Worktrees.ResolveRevision(ctx, project.RepositoryPath, currentBranch)
+		return currentBranch, headSHA, err
+	}
+
+	// Codex worktrees are commonly detached. Review and Validate can operate on
+	// the exact detached HEAD, while Ship publishes that immutable revision to a
+	// run-unique feature branch before opening its governed pull request.
+	headSHA, err := s.Worktrees.ResolveRevision(ctx, project.RepositoryPath, "HEAD")
+	if err != nil {
+		return "", "", err
+	}
+	branch = "HEAD"
+	if input.Intent == "ship" {
+		suffix := strings.TrimPrefix(runID, "run_")
+		if len(suffix) < 8 {
+			return "", "", errors.New("run ID is too short to name a detached Ship branch")
+		}
+		branch = "releaseplane/candidate-" + headSHA[:12] + "-" + suffix[:8]
+	}
+	return branch, headSHA, nil
 }
 
 // ResumeQueuedRuns restarts durable work that had not begun when the previous
@@ -421,12 +512,12 @@ func (s *Service) executeLocked(ctx context.Context, run store.Run, project stor
 		return err
 	}
 	defer s.removeCheckout(ctx, reviewCheckout)
-	_, checkoutDigest, err := loadManifest(reviewCheckout.Path)
+	_, checkoutDigest, err := loadRunManifest(metadata, reviewCheckout.Path)
 	if err != nil {
 		return err
 	}
 	if checkoutDigest != metadata.ManifestDigest {
-		return fmt.Errorf("checked-out manifest digest %s does not match approved run digest %s", checkoutDigest, metadata.ManifestDigest)
+		return fmt.Errorf("execution manifest digest %s does not match approved run digest %s", checkoutDigest, metadata.ManifestDigest)
 	}
 	if _, err := s.Store.UpdateRun(ctx, run.ID, store.RunUpdate{BaseSHA: &baseSHA, HeadSHA: &reviewCheckout.Revision}); err != nil {
 		return err
@@ -483,7 +574,12 @@ func (s *Service) executeLocked(ctx context.Context, run store.Run, project stor
 	if _, err := s.Store.UpdateRun(ctx, run.ID, store.RunUpdate{Status: &status}); err != nil {
 		return err
 	}
-	checkResult := s.runSteps(ctx, run, checkout.Path, "check", manifest.Pipeline.Checks, nil, logWriter)
+	allowTrusted := normalizedManifestSource(metadata.ManifestSource) == ManifestSourceLocalProfile
+	checkEnvironment := map[string]string{
+		"RELEASEPLANE_REPOSITORY_PATH": project.RepositoryPath,
+		"RELEASEPLANE_HEAD_SHA":        reviewCheckout.Revision,
+	}
+	checkResult := s.runSteps(ctx, run, checkout.Path, "check", manifest.Pipeline.Checks, checkEnvironment, manifest.Project.ToolPaths, allowTrusted, logWriter)
 	if checkResult.Status != engine.PipelineSucceeded {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -611,7 +707,7 @@ func (s *Service) executeLocked(ctx context.Context, run store.Run, project stor
 		cancel()
 		return err
 	}
-	providerEvidence, err := s.runDeployment(ctx, run, deployCheckout, metadata.Environment, deployment, deploymentAttemptID, deployedSHA, candidate.Tree, logWriter)
+	providerEvidence, err := s.runDeployment(ctx, run, deployCheckout, metadata.Environment, deployment, manifest.Project.ToolPaths, deploymentAttemptID, deployedSHA, candidate.Tree, logWriter)
 	if err != nil {
 		cleanupCtx, cancel := boundedCleanupContext(ctx)
 		_ = s.recordDeploymentOutcome(cleanupCtx, run, metadata.Environment, deployment, deploymentAttemptID, store.DeploymentStatusFailed, baseSHA, reviewCheckout.Revision, candidate.Tree, artifactDigest, mergeSHA, "", false, providerEvidence, err)
@@ -632,7 +728,8 @@ func (s *Service) executeLocked(ctx context.Context, run store.Run, project stor
 		"RELEASEPLANE_TESTED_TREE":   candidate.Tree,
 		"RELEASEPLANE_DEPLOYMENT_ID": deploymentAttemptID,
 	}
-	verifyResult := s.runSteps(ctx, run, deployCheckout.Path, "verify", deployment.Verify, verifyEnvironment, logWriter)
+	allowTrusted = normalizedManifestSource(metadata.ManifestSource) == ManifestSourceLocalProfile
+	verifyResult := s.runSteps(ctx, run, deployCheckout.Path, "verify", deployment.Verify, verifyEnvironment, manifest.Project.ToolPaths, allowTrusted, logWriter)
 	revisionProven := successfulRevisionProof(deployment.Verify, verifyResult)
 	verified := verifyResult.Status == engine.PipelineSucceeded && revisionProven
 	receiptStatus := store.DeploymentStatusSucceeded
@@ -771,10 +868,18 @@ func isProtectedRepairPath(path string) bool {
 		strings.HasPrefix(base, "playwright.config.")
 }
 
-func (s *Service) runSteps(ctx context.Context, run store.Run, directory, prefix string, steps []config.Step, environment map[string]string, output io.Writer) engine.PipelineResult {
+func (s *Service) runSteps(ctx context.Context, run store.Run, directory, prefix string, steps []config.Step, environment map[string]string, toolPaths []string, allowTrusted bool, output io.Writer) engine.PipelineResult {
 	started := time.Now().UTC()
 	converted := make([]engine.Step, 0, len(steps))
 	for _, step := range steps {
+		if step.Trusted && (!allowTrusted || prefix != "verify") {
+			stepID := prefix + ":" + step.ID
+			message := "trusted host steps require approved local-profile deployment verification"
+			failed := store.StepStatusFailed
+			s.updateStepForCleanup(ctx, run.ID, stepID, store.StepUpdate{Status: &failed, ErrorMessage: &message})
+			finished := time.Now().UTC()
+			return engine.PipelineResult{Status: engine.PipelineFailed, StartedAt: started, FinishedAt: finished, Steps: []engine.StepResult{{StepID: stepID, Status: engine.StepFailed, ExitCode: -1, Error: message, FinishedAt: finished}}}
+		}
 		needs := make([]string, len(step.Needs))
 		for index, dependency := range step.Needs {
 			needs[index] = prefix + ":" + dependency
@@ -790,7 +895,9 @@ func (s *Service) runSteps(ctx context.Context, run store.Run, directory, prefix
 		}
 		stepEnvironment := buildStepEnvironment(step.Env, environment, secretEnvironment)
 		inherit := []string(nil)
-		if step.Runtime == config.RuntimeDocker || step.Runtime == config.RuntimeCompose {
+		if step.Trusted {
+			inherit = privilegedDeploymentEnvironment()
+		} else if step.Runtime == config.RuntimeDocker || step.Runtime == config.RuntimeCompose {
 			inherit = dockerClientEnvironment()
 		}
 		command := runtimeCommand(step, directory, run.ID, stepEnvironment)
@@ -805,6 +912,7 @@ func (s *Service) runSteps(ctx context.Context, run store.Run, directory, prefix
 			Environment:        stepEnvironment,
 			SensitiveValues:    sensitiveValues,
 			InheritEnvironment: inherit,
+			ToolPaths:          append([]string(nil), toolPaths...),
 			Sandbox:            hostSandboxPolicy(s.SandboxHostChecks, step, directory),
 		})
 	}
@@ -826,7 +934,7 @@ func successfulRevisionProof(steps []config.Step, result engine.PipelineResult) 
 }
 
 func hostSandboxPolicy(enabled bool, step config.Step, _ string) engine.SandboxPolicy {
-	if !enabled || step.Runtime != config.RuntimeHost {
+	if !enabled || step.Trusted || step.Runtime != config.RuntimeHost {
 		return engine.SandboxPolicy{}
 	}
 	return engine.SandboxPolicy{
@@ -885,7 +993,7 @@ func safeContainerName(value string) string {
 	return result
 }
 
-func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout worktree.Checkout, environment string, deployment config.Deployment, deploymentAttemptID, deploymentSHA, testedTree string, output io.Writer) (deploymentEvidence, error) {
+func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout worktree.Checkout, environment string, deployment config.Deployment, toolPaths []string, deploymentAttemptID, deploymentSHA, testedTree string, output io.Writer) (deploymentEvidence, error) {
 	stepID := "deploy:" + environment
 	secretEnvironment, sensitiveValues, secretErr := s.resolveSecretBindings(ctx, deployment.Secrets)
 	if secretErr != nil {
@@ -900,6 +1008,8 @@ func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout wor
 	}
 	deploymentEnvironment := buildStepEnvironment(nil, deploymentControlEnvironment, secretEnvironment)
 	if deployment.Adapter == config.DeploymentAdapterWebhook {
+		webhookContext, cancel := context.WithTimeout(ctx, time.Duration(deployment.TimeoutSeconds)*time.Second)
+		defer cancel()
 		running := store.StepStatusRunning
 		if _, err := s.Store.UpdateStep(ctx, run.ID, stepID, store.StepUpdate{Status: &running}); err != nil {
 			return deploymentEvidence{}, err
@@ -915,7 +1025,7 @@ func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout wor
 		if err != nil {
 			return deploymentEvidence{}, s.finishCustomStep(ctx, run.ID, stepID, err, StepEvidence{})
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, deployment.URL, strings.NewReader(string(payload)))
+		request, err := http.NewRequestWithContext(webhookContext, http.MethodPost, deployment.URL, strings.NewReader(string(payload)))
 		if err == nil {
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Idempotency-Key", deploymentAttemptID)
@@ -924,7 +1034,9 @@ func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout wor
 				request.Header.Set("Authorization", "Bearer "+token)
 			}
 			var response *http.Response
-			response, err = s.HTTPClient.Do(request)
+			client := *s.HTTPClient
+			client.Timeout = time.Duration(deployment.TimeoutSeconds) * time.Second
+			response, err = client.Do(request)
 			if err == nil {
 				defer response.Body.Close()
 				if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -946,7 +1058,8 @@ func (s *Service) runDeployment(ctx context.Context, run store.Run, checkout wor
 		Environment:        deploymentEnvironment,
 		SensitiveValues:    sensitiveValues,
 		InheritEnvironment: privilegedDeploymentEnvironment(),
-		Timeout:            30 * time.Minute,
+		ToolPaths:          append([]string(nil), toolPaths...),
+		Timeout:            time.Duration(deployment.TimeoutSeconds) * time.Second,
 		Required:           true,
 	}, output)
 	if result.Status != engine.StepSucceeded {
@@ -1230,9 +1343,112 @@ func authorizeIntent(autonomy config.Autonomy, intent string) error {
 	return nil
 }
 
+func normalizedManifestSource(source ManifestSource) ManifestSource {
+	if source == "" {
+		return ManifestSourceRepository
+	}
+	return source
+}
+
+func validateManifestSource(manifest *config.Manifest, source ManifestSource) error {
+	source = normalizedManifestSource(source)
+	if source != ManifestSourceRepository && source != ManifestSourceLocalProfile {
+		return fmt.Errorf("unsupported manifest source %q", source)
+	}
+	if source != ManifestSourceLocalProfile && len(manifest.Project.ToolPaths) != 0 {
+		return errors.New("project.toolPaths: trusted tool paths require an approved local profile")
+	}
+	for index, step := range manifest.Pipeline.Checks {
+		if !step.Trusted {
+			continue
+		}
+		return fmt.Errorf("pipeline.checks[%d].trusted: trusted steps are only allowed in local-profile deployment verification", index)
+	}
+	environments := make([]string, 0, len(manifest.Deployments))
+	for environment := range manifest.Deployments {
+		environments = append(environments, environment)
+	}
+	sort.Strings(environments)
+	for _, environment := range environments {
+		deployment := manifest.Deployments[environment]
+		for index, step := range deployment.Verify {
+			if !step.Trusted {
+				continue
+			}
+			if source != ManifestSourceLocalProfile {
+				return fmt.Errorf("deployments[%q].verify[%d].trusted: trusted host steps require an approved local profile", environment, index)
+			}
+			if step.Runtime != config.RuntimeHost {
+				return fmt.Errorf("deployments[%q].verify[%d].trusted: trusted steps must use host runtime", environment, index)
+			}
+		}
+	}
+	return nil
+}
+
+func validateLocalProfileToolPaths(manifest *config.Manifest, repositoryPath string) error {
+	for index, toolPath := range manifest.Project.ToolPaths {
+		info, err := os.Stat(toolPath)
+		if err != nil {
+			return fmt.Errorf("project.toolPaths[%d]: inspect %q: %w", index, toolPath, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("project.toolPaths[%d]: %q must be a directory", index, toolPath)
+		}
+		canonical, err := filepath.EvalSymlinks(toolPath)
+		if err != nil {
+			return fmt.Errorf("project.toolPaths[%d]: canonicalize %q: %w", index, toolPath, err)
+		}
+		inside, err := pathWithin(repositoryPath, canonical)
+		if err != nil {
+			return err
+		}
+		containsRepository, err := pathWithin(canonical, repositoryPath)
+		if err != nil {
+			return err
+		}
+		if inside || containsRepository {
+			return fmt.Errorf("project.toolPaths[%d]: %q must be outside the repository", index, toolPath)
+		}
+		if filepath.Base(canonical) != "bin" {
+			return fmt.Errorf("project.toolPaths[%d]: %q must identify a dedicated bin directory", index, toolPath)
+		}
+	}
+	return nil
+}
+
 func validateRunMetadata(metadata RunMetadata) error {
 	if metadata.Manifest == nil || metadata.ManifestDigest == "" || metadata.HeadSHA == "" {
 		return errors.New("run is missing its immutable manifest snapshot")
+	}
+	source := normalizedManifestSource(metadata.ManifestSource)
+	if source == ManifestSourceLocalProfile {
+		if !filepath.IsAbs(metadata.ProfilePath) {
+			return errors.New("run local profile path snapshot must be absolute")
+		}
+		if metadata.ManifestSnapshot == "" {
+			return errors.New("run local profile is missing its immutable manifest content snapshot")
+		}
+		snapshot, digest, err := parseManifest([]byte(metadata.ManifestSnapshot))
+		if err != nil {
+			return fmt.Errorf("run local profile snapshot is invalid: %w", err)
+		}
+		if digest != metadata.ManifestDigest {
+			return errors.New("run local profile content does not match its approved digest")
+		}
+		// The digest-verified raw profile is authoritative. Replacing the JSON
+		// round-tripped representation also normalizes nil versus empty maps.
+		*metadata.Manifest = *snapshot
+	} else if source != ManifestSourceRepository {
+		return fmt.Errorf("run has unsupported manifest source %q", source)
+	}
+	// Runs queued by beta.1 predate deployment timeout snapshots. Preserve their
+	// prior 30-minute behavior while keeping newly parsed zero values invalid.
+	for name, deployment := range metadata.Manifest.Deployments {
+		if deployment.TimeoutSeconds == 0 {
+			deployment.TimeoutSeconds = 1800
+			metadata.Manifest.Deployments[name] = deployment
+		}
 	}
 	if metadata.RepositoryPath == "" || metadata.OriginIdentity == "" || metadata.Forge == "" || metadata.ProjectVersion == "" {
 		return errors.New("run is missing its immutable repository identity snapshot")
@@ -1242,6 +1458,14 @@ func validateRunMetadata(metadata RunMetadata) error {
 	}
 	if string(metadata.Manifest.Project.Forge) != metadata.Forge {
 		return fmt.Errorf("run forge snapshot %q does not match embedded manifest forge %q", metadata.Forge, metadata.Manifest.Project.Forge)
+	}
+	if err := validateManifestSource(metadata.Manifest, source); err != nil {
+		return fmt.Errorf("run contains an invalid manifest trust boundary: %w", err)
+	}
+	if source == ManifestSourceLocalProfile {
+		if err := validateLocalProfileToolPaths(metadata.Manifest, metadata.RepositoryPath); err != nil {
+			return fmt.Errorf("run contains an invalid local tool path: %w", err)
+		}
 	}
 	if err := config.Validate(metadata.Manifest); err != nil {
 		return fmt.Errorf("run contains an invalid immutable manifest snapshot: %w", err)
@@ -1277,6 +1501,16 @@ func (s *Service) verifiedProject(ctx context.Context, projectID string, metadat
 	if !approval.Approved || approval.ManifestDigest != metadata.ManifestDigest {
 		return store.Project{}, errors.New("project approval or approved manifest changed after the run was created; create a new run")
 	}
+	approvalSource := normalizedManifestSource(approval.ManifestSource)
+	runSource := normalizedManifestSource(metadata.ManifestSource)
+	if approvalSource != runSource || approval.ProfilePath != metadata.ProfilePath {
+		return store.Project{}, errors.New("project manifest source changed after the run was created; create a new run")
+	}
+	if runSource == ManifestSourceLocalProfile {
+		if project.ManifestPath != metadata.ProfilePath {
+			return store.Project{}, errors.New("project local profile binding changed after the run was created; create a new run")
+		}
+	}
 	return project, nil
 }
 
@@ -1284,13 +1518,104 @@ func projectVersion(project store.Project) string {
 	return project.UpdatedAt.UTC().Format(time.RFC3339Nano)
 }
 
-func loadManifest(root string) (*config.Manifest, string, error) {
-	path := config.ManifestPath(root)
-	data, err := os.ReadFile(path)
+func (s *Service) loadApprovedManifest(ctx context.Context, project store.Project, metadata ProjectMetadata, headSHA string) (*config.Manifest, string, []byte, error) {
+	source := normalizedManifestSource(metadata.ManifestSource)
+	switch source {
+	case ManifestSourceRepository:
+		manifestData, err := s.Worktrees.ReadFileAtRevision(ctx, project.RepositoryPath, headSHA, config.ProjectManifestRelativePath)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		manifest, digest, err := parseManifest(manifestData)
+		return manifest, digest, manifestData, err
+	case ManifestSourceLocalProfile:
+		if metadata.ProfilePath == "" || project.ManifestPath != metadata.ProfilePath {
+			return nil, "", nil, errors.New("project local profile binding is incomplete; add the project again")
+		}
+		canonical, err := canonicalLocalProfilePath(project.RepositoryPath, metadata.ProfilePath)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if canonical != metadata.ProfilePath {
+			return nil, "", nil, errors.New("project local profile path changed; add the project again")
+		}
+		manifestData, err := readManifestFile(canonical)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		manifest, digest, err := parseManifest(manifestData)
+		return manifest, digest, manifestData, err
+	default:
+		return nil, "", nil, fmt.Errorf("unsupported manifest source %q", source)
+	}
+}
+
+func canonicalLocalProfilePath(repositoryPath, profilePath string) (string, error) {
+	absolute, err := filepath.Abs(profilePath)
 	if err != nil {
-		return nil, "", fmt.Errorf("read manifest: %w", err)
+		return "", fmt.Errorf("resolve local profile path: %w", err)
+	}
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", fmt.Errorf("resolve local profile path: %w", err)
+	}
+	info, err := os.Lstat(canonical)
+	if err != nil {
+		return "", fmt.Errorf("inspect local profile: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("local profile %q must be a regular file", canonical)
+	}
+	inside, err := pathWithin(repositoryPath, canonical)
+	if err != nil {
+		return "", err
+	}
+	if inside {
+		return "", fmt.Errorf("local profile %q must be stored outside repository %q", canonical, repositoryPath)
+	}
+	return canonical, nil
+}
+
+func pathWithin(root, candidate string) (bool, error) {
+	relative, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false, fmt.Errorf("compare local profile and repository paths: %w", err)
+	}
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)), nil
+}
+
+func loadManifest(root string) (*config.Manifest, string, error) {
+	return loadManifestFile(config.ManifestPath(root))
+}
+
+func loadManifestFile(path string) (*config.Manifest, string, error) {
+	data, err := readManifestFile(path)
+	if err != nil {
+		return nil, "", err
 	}
 	return parseManifest(data)
+}
+
+func readManifestFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read manifest: %q must be a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	return data, nil
+}
+
+func loadRunManifest(metadata RunMetadata, checkoutPath string) (*config.Manifest, string, error) {
+	if normalizedManifestSource(metadata.ManifestSource) == ManifestSourceLocalProfile {
+		return parseManifest([]byte(metadata.ManifestSnapshot))
+	}
+	return loadManifest(checkoutPath)
 }
 
 func parseManifest(data []byte) (*config.Manifest, string, error) {

@@ -88,7 +88,7 @@ final class DaemonSupervisor {
     try handle.write(contentsOf: Data("[\(timestamp)] \(message)\n".utf8))
   }
 
-  private func daemonEnvironment(
+  func daemonEnvironment(
     inherited: [String: String] = ProcessInfo.processInfo.environment
   ) -> [String: String] {
     var environment = inherited

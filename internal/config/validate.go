@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -93,6 +94,21 @@ func validateProject(project Project, problems *[]string) {
 		*problems = append(*problems,
 			fmt.Sprintf("project.forge: must be %q or %q, got %q", ForgeLocal, ForgeGitHub, project.Forge))
 	}
+	seenToolPaths := make(map[string]int, len(project.ToolPaths))
+	for index, toolPath := range project.ToolPaths {
+		path := fmt.Sprintf("project.toolPaths[%d]", index)
+		if strings.TrimSpace(toolPath) == "" {
+			*problems = append(*problems, path+": must not be empty")
+		} else if !filepath.IsAbs(toolPath) {
+			*problems = append(*problems, path+": must be an absolute path")
+		}
+		if first, exists := seenToolPaths[toolPath]; exists {
+			*problems = append(*problems,
+				fmt.Sprintf("%s: duplicate path %q (first declared at project.toolPaths[%d])", path, toolPath, first))
+		} else {
+			seenToolPaths[toolPath] = index
+		}
+	}
 }
 
 func validatePipeline(pipeline Pipeline, problems *[]string) {
@@ -170,6 +186,12 @@ func validateDeployments(deployments map[string]Deployment, problems *[]string) 
 			*problems = append(*problems,
 				fmt.Sprintf("%s.approval: must be %q, %q, or %q, got %q",
 					path, ApprovalNever, ApprovalAlways, ApprovalPolicy, deployment.Approval))
+		}
+
+		if deployment.TimeoutSeconds < 1 || deployment.TimeoutSeconds > 86400 {
+			*problems = append(*problems,
+				fmt.Sprintf("%s.timeoutSeconds: must be between 1 and 86400, got %d",
+					path, deployment.TimeoutSeconds))
 		}
 
 		if len(deployment.Verify) == 0 {

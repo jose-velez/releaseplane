@@ -84,7 +84,10 @@ struct ReleasePlaneModelTests {
     let service = StubReleasePlaneService(registeredProject: registered)
     let model = ReleasePlaneModel(service: service)
 
-    let returned = await model.registerProject(path: "/work/new-project")
+    let returned = await model.registerProject(
+      path: "/work/new-project",
+      profilePath: "/profiles/new-project.yaml"
+    )
 
     #expect(returned?.id == "new-project")
     #expect(model.projects.map(\.id) == ["new-project"])
@@ -92,7 +95,13 @@ struct ReleasePlaneModelTests {
     #expect(model.isOnline)
 
     let requests = await service.registrationRequests()
-    #expect(requests == [RegisterProjectRequest(path: "/work/new-project", approve: true)])
+    #expect(requests == [
+      RegisterProjectRequest(
+        path: "/work/new-project",
+        profilePath: "/profiles/new-project.yaml",
+        approve: true
+      ),
+    ])
   }
 
   @Test("Resolving an approval replaces its pending state and forwards the decision")

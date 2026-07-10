@@ -26,6 +26,16 @@
   <string>14.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>ReleasePlane needs access to repositories and release profiles you choose on the Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>ReleasePlane needs access to repositories and release profiles you choose in Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>ReleasePlane needs access to repositories and release profiles you choose in Downloads.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>ReleasePlane needs access to repositories and release profiles you choose on network volumes.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>ReleasePlane needs access to repositories and release profiles you choose on removable volumes.</string>
   <key>NSHumanReadableCopyright</key>
   <string>Copyright 2026 ReleasePlane contributors</string>
 </dict>

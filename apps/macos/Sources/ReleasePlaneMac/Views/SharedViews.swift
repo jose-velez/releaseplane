@@ -1,20 +1,57 @@
 import AppKit
 import ReleasePlaneKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 enum ProjectPicker {
-  static func chooseDirectory() -> String? {
+  struct Selection {
+    let repositoryPath: String
+    let profilePath: String?
+  }
+
+  static func chooseRegistration() -> Selection? {
+    let choice = NSAlert()
+    choice.messageText = "Add a ReleasePlane Project"
+    choice.informativeText = "Use release policy committed in the repository, or choose an operator-owned local profile stored elsewhere."
+    choice.addButton(withTitle: "External Local Profile")
+    choice.addButton(withTitle: "Repository Manifest")
+    choice.addButton(withTitle: "Cancel")
+
+    let response = choice.runModal()
+    guard response != .alertThirdButtonReturn else { return nil }
+    let usesExternalProfile = response == .alertFirstButtonReturn
+
     let panel = NSOpenPanel()
     panel.title = "Add a ReleasePlane Project"
-    panel.message = "Choose a project directory containing .releaseplane/project.yaml."
-    panel.prompt = "Add Project"
+    panel.message = usesExternalProfile
+      ? "Choose the Git repository or worktree this local profile controls."
+      : "Choose a project directory containing .releaseplane/project.yaml."
+    panel.prompt = "Choose Repository"
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = false
     panel.canCreateDirectories = false
     panel.resolvesAliases = true
-    return panel.runModal() == .OK ? panel.url?.path : nil
+    guard panel.runModal() == .OK, let repositoryPath = panel.url?.path else { return nil }
+    guard usesExternalProfile else {
+      return Selection(repositoryPath: repositoryPath, profilePath: nil)
+    }
+
+    let profilePanel = NSOpenPanel()
+    profilePanel.title = "Choose a ReleasePlane Local Profile"
+    profilePanel.message = "Choose the YAML profile to approve. It must be stored outside the target repository."
+    profilePanel.prompt = "Choose Profile"
+    profilePanel.canChooseFiles = true
+    profilePanel.canChooseDirectories = false
+    profilePanel.allowsMultipleSelection = false
+    profilePanel.canCreateDirectories = false
+    profilePanel.resolvesAliases = true
+    profilePanel.allowedContentTypes = ["yaml", "yml"].compactMap {
+      UTType(filenameExtension: $0)
+    }
+    guard profilePanel.runModal() == .OK, let profilePath = profilePanel.url?.path else { return nil }
+    return Selection(repositoryPath: repositoryPath, profilePath: profilePath)
   }
 }
 

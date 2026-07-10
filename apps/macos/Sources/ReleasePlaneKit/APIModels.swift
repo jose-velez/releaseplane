@@ -25,6 +25,8 @@ public struct Project: Equatable, Identifiable, Sendable {
   public let forge: String
   public let approved: Bool
   public let manifestDigest: String
+  public let manifestSource: String
+  public let profilePath: String?
   public let createdAt: Date
   public let updatedAt: Date
 
@@ -37,6 +39,8 @@ public struct Project: Equatable, Identifiable, Sendable {
     forge: String,
     approved: Bool,
     manifestDigest: String,
+    manifestSource: String = "repository",
+    profilePath: String? = nil,
     createdAt: Date,
     updatedAt: Date
   ) {
@@ -48,6 +52,8 @@ public struct Project: Equatable, Identifiable, Sendable {
     self.forge = forge
     self.approved = approved
     self.manifestDigest = manifestDigest
+    self.manifestSource = manifestSource
+    self.profilePath = profilePath
     self.createdAt = createdAt
     self.updatedAt = updatedAt
   }
@@ -63,6 +69,8 @@ extension Project: Codable {
     case forge
     case approved
     case manifestDigest
+    case manifestSource
+    case profilePath
     case createdAt
     case updatedAt
   }
@@ -77,6 +85,9 @@ extension Project: Codable {
     forge = try container.decode(String.self, forKey: .forge)
     approved = try container.decode(Bool.self, forKey: .approved)
     manifestDigest = try container.decode(String.self, forKey: .manifestDigest)
+    manifestSource = try container.decodeIfPresent(String.self, forKey: .manifestSource)
+      ?? "repository"
+    profilePath = try container.decodeIfPresent(String.self, forKey: .profilePath)
     createdAt = try container.decode(Date.self, forKey: .createdAt)
     updatedAt = try container.decode(Date.self, forKey: .updatedAt)
   }
@@ -91,6 +102,8 @@ extension Project: Codable {
     try container.encode(forge, forKey: .forge)
     try container.encode(approved, forKey: .approved)
     try container.encode(manifestDigest, forKey: .manifestDigest)
+    try container.encode(manifestSource, forKey: .manifestSource)
+    try container.encodeIfPresent(profilePath, forKey: .profilePath)
     try container.encode(createdAt, forKey: .createdAt)
     try container.encode(updatedAt, forKey: .updatedAt)
   }
@@ -643,10 +656,12 @@ public struct ProjectListResponse: Codable, Equatable, Sendable {
 
 public struct RegisterProjectRequest: Codable, Equatable, Sendable {
   public let path: String
+  public let profilePath: String?
   public let approve: Bool
 
-  public init(path: String, approve: Bool = true) {
+  public init(path: String, profilePath: String? = nil, approve: Bool = true) {
     self.path = path
+    self.profilePath = profilePath
     self.approve = approve
   }
 }

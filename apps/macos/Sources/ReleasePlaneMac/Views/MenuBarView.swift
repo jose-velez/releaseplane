@@ -247,8 +247,13 @@ struct MenuBarView: View {
   }
 
   private func addProject() {
-    guard let path = ProjectPicker.chooseDirectory() else { return }
-    Task { await model.registerProject(path: path) }
+    guard let selection = ProjectPicker.chooseRegistration() else { return }
+    Task {
+      await model.registerProject(
+        path: selection.repositoryPath,
+        profilePath: selection.profilePath
+      )
+    }
   }
 
   private func projectName(for approval: Approval) -> String {

@@ -214,8 +214,13 @@ struct DashboardView: View {
   }
 
   private func addProject() {
-    guard let path = ProjectPicker.chooseDirectory() else { return }
-    Task { await model.registerProject(path: path) }
+    guard let selection = ProjectPicker.chooseRegistration() else { return }
+    Task {
+      await model.registerProject(
+        path: selection.repositoryPath,
+        profilePath: selection.profilePath
+      )
+    }
   }
 }
 
@@ -241,6 +246,12 @@ private struct ProjectCard: View {
           Text(project.forge.uppercased())
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.quaternary, in: Capsule())
+          Text(project.manifestSource == "local-profile" ? "LOCAL PROFILE" : "REPOSITORY")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(project.manifestSource == "local-profile" ? Color.accentColor : .secondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(.quaternary, in: Capsule())

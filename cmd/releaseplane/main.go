@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +30,7 @@ import (
 	"github.com/jose-velez/releaseplane/internal/worktree"
 )
 
-var version = "0.1.0-beta.1"
+var version = "0.1.0-beta.2"
 
 const defaultSchedulerCapacity = 8
 
@@ -211,26 +212,48 @@ func runDaemon(arguments []string) error {
 
 func runProject(arguments []string) error {
 	if len(arguments) == 0 || arguments[0] != "add" {
-		return errors.New("usage: releaseplane project add [--no-approve] PATH")
+		return errors.New("usage: releaseplane project add [--no-approve] [--profile FILE] PATH")
 	}
 	flags := flag.NewFlagSet("project add", flag.ContinueOnError)
 	noApprove := flags.Bool("no-approve", false, "register without approving execution")
+	profile := flags.String("profile", "", "operator-owned project profile stored outside the repository")
 	if err := flags.Parse(arguments[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 1 {
 		return errors.New("project path is required")
 	}
+	request, err := projectRegistrationRequest(flags.Arg(0), *profile, !*noApprove)
+	if err != nil {
+		return err
+	}
 	client, err := newClient("")
 	if err != nil {
 		return err
 	}
 	var project api.ProjectDTO
-	if err := client.doJSON(context.Background(), http.MethodPost, "/v1/projects", map[string]any{"path": flags.Arg(0), "approve": !*noApprove}, &project); err != nil {
+	if err := client.doJSON(context.Background(), http.MethodPost, "/v1/projects", request, &project); err != nil {
 		return err
 	}
 	fmt.Printf("registered %s (%s)\n", project.Name, project.ID)
 	return nil
+}
+
+func projectRegistrationRequest(repository, profile string, approve bool) (map[string]any, error) {
+	repositoryPath, err := filepath.Abs(repository)
+	if err != nil {
+		return nil, fmt.Errorf("resolve project path: %w", err)
+	}
+	request := map[string]any{"path": repositoryPath, "approve": approve}
+	if profile == "" {
+		return request, nil
+	}
+	profilePath, err := filepath.Abs(profile)
+	if err != nil {
+		return nil, fmt.Errorf("resolve local profile path: %w", err)
+	}
+	request["profilePath"] = profilePath
+	return request, nil
 }
 
 func runRelease(arguments []string) error {
@@ -508,7 +531,7 @@ func printUsage() {
 Usage:
   releaseplane daemon [--listen 127.0.0.1:7443] [--capacity 8]
   releaseplane init [--from-github-actions] [--force] [PATH]
-  releaseplane project add PATH
+  releaseplane project add [--profile FILE] PATH
   releaseplane run review|validate|ship --project ID [--wait]
   releaseplane watch RUN_ID
   releaseplane approvals RUN_ID

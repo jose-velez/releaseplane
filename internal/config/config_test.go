@@ -20,6 +20,9 @@ project:
   name: Release Plane
   defaultBranch: trunk
   forge: github
+  toolPaths:
+    - /opt/homebrew/opt/node@20/bin
+    - /usr/local/project-tools
 pipeline:
   review:
     provider: codex
@@ -32,6 +35,7 @@ pipeline:
         CI: "true"
         NODE_OPTIONS: --enable-source-maps
       runtime: host
+      trusted: true
       timeoutSeconds: 60
       required: true
     - id: test_all
@@ -46,6 +50,7 @@ deployments:
     adapter: ssh-systemd
     run: ./scripts/deploy.sh
     approval: always
+    timeoutSeconds: 2700
     verify:
       - id: health
         run: curl -fsS https://example.test/health
@@ -76,6 +81,9 @@ policy:
 	if manifest.Project.DefaultBranch != "trunk" || manifest.Project.Forge != ForgeGitHub {
 		t.Fatalf("Project branch/forge = %#v", manifest.Project)
 	}
+	if !reflect.DeepEqual(manifest.Project.ToolPaths, []string{"/opt/homebrew/opt/node@20/bin", "/usr/local/project-tools"}) {
+		t.Fatalf("Project.ToolPaths = %#v", manifest.Project.ToolPaths)
+	}
 	if manifest.Pipeline.Review == nil {
 		t.Fatal("Pipeline.Review is nil")
 	}
@@ -94,6 +102,9 @@ policy:
 		if !reflect.DeepEqual(got[0].Env, map[string]string{"CI": "true", "NODE_OPTIONS": "--enable-source-maps"}) {
 			t.Fatalf("Checks[0].Env = %#v", got[0].Env)
 		}
+		if !got[0].Trusted {
+			t.Fatal("Checks[0].Trusted = false, want true")
+		}
 	}
 
 	production, ok := manifest.Deployments["production"]
@@ -102,6 +113,9 @@ policy:
 	}
 	if production.Adapter != DeploymentAdapterSSHSystemd || production.Approval != ApprovalAlways {
 		t.Fatalf("production = %#v", production)
+	}
+	if production.TimeoutSeconds != 2700 {
+		t.Fatalf("production.TimeoutSeconds = %d, want 2700", production.TimeoutSeconds)
 	}
 	if len(production.Verify) != 2 || production.Verify[1].Runtime != RuntimeCompose {
 		t.Fatalf("production.Verify = %#v", production.Verify)
@@ -150,17 +164,23 @@ deployments:
 	if manifest.Project.Forge != ForgeLocal {
 		t.Errorf("Forge = %q, want %q", manifest.Project.Forge, ForgeLocal)
 	}
+	if manifest.Project.ToolPaths == nil || len(manifest.Project.ToolPaths) != 0 {
+		t.Errorf("ToolPaths = %#v, want empty", manifest.Project.ToolPaths)
+	}
 	if manifest.Pipeline.Review == nil ||
 		manifest.Pipeline.Review.Provider != ReviewProviderCodex ||
 		manifest.Pipeline.Review.MaxRepairIterations != 3 {
 		t.Errorf("Review = %#v, want maxRepairIterations=3", manifest.Pipeline.Review)
 	}
 	step := manifest.Pipeline.Checks[0]
-	if step.Runtime != RuntimeHost || step.TimeoutSeconds != 1800 || !step.Required {
+	if step.Runtime != RuntimeHost || step.TimeoutSeconds != 1800 || step.Trusted || !step.Required {
 		t.Errorf("defaulted Step = %#v", step)
 	}
 	if got := manifest.Deployments["production"].Approval; got != ApprovalPolicy {
 		t.Errorf("Approval = %q, want %q", got, ApprovalPolicy)
+	}
+	if got := manifest.Deployments["production"].TimeoutSeconds; got != 1800 {
+		t.Errorf("Deployment.TimeoutSeconds = %d, want 1800", got)
 	}
 	if manifest.Policy.Autonomy != AutonomyShip || manifest.Policy.ResourceWeight != 1 || !manifest.Policy.RequireCleanTree {
 		t.Errorf("defaulted Policy = %#v", manifest.Policy)
@@ -275,6 +295,38 @@ pipeline:
 `
 			assertParseErrorContains(t, input, test.want)
 		})
+	}
+}
+
+func TestParseValidatesProjectToolPaths(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project:
+  id: tool-paths
+  name: Tool paths
+  toolPaths:
+    - ""
+    - "   "
+    - relative/bin
+    - /opt/project/bin
+    - /opt/project/bin
+pipeline: {checks: []}
+`
+	_, err := Parse([]byte(input))
+	if err == nil {
+		t.Fatal("Parse() error = nil")
+	}
+	for _, want := range []string{
+		"project.toolPaths[0]: must not be empty",
+		"project.toolPaths[1]: must not be empty",
+		"project.toolPaths[2]: must be an absolute path",
+		`project.toolPaths[4]: duplicate path "/opt/project/bin"`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error = %q, want %q", err, want)
+		}
 	}
 }
 
@@ -560,6 +612,32 @@ deployments:
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Parse() error = %q, want %q", err, want)
 		}
+	}
+}
+
+func TestParseValidatesDeploymentTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, timeout := range []string{"0", "86401"} {
+		timeout := timeout
+		t.Run(timeout, func(t *testing.T) {
+			t.Parallel()
+			input := `
+version: 1
+project: {id: deploy-timeout, name: Deploy timeout}
+pipeline: {checks: []}
+deployments:
+  production:
+    adapter: command
+    run: ./deploy
+    timeoutSeconds: ` + timeout + `
+    verify:
+      - id: revision
+        run: ./verify
+        proof: revision
+`
+			assertParseErrorContains(t, input, `deployments["production"].timeoutSeconds: must be between 1 and 86400`)
+		})
 	}
 }
 

@@ -39,6 +39,7 @@ type Step struct {
 	Environment        map[string]string
 	SensitiveValues    []string
 	InheritEnvironment []string
+	ToolPaths          []string
 	Sandbox            SandboxPolicy
 	Timeout            time.Duration
 	Required           bool
@@ -89,6 +90,7 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 	// Manifest values are command input; they must never influence the sandbox
 	// profile, even when a caller bypasses config validation.
 	trustedEnvironment := inheritedEnvironment(inherit, nil)
+	trustedEnvironment = prependTrustedToolPaths(trustedEnvironment, step.ToolPaths)
 	trustedEnvironment = addTrustedDeveloperDirectory(trustedEnvironment)
 	trustedEnvironment = addTrustedGoToolchain(trustedEnvironment)
 	temporaryRoot := ""
@@ -115,6 +117,7 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 		defer os.RemoveAll(temporaryHome)
 	}
 	environment := inheritedEnvironment(inherit, step.Environment)
+	environment = prependTrustedToolPaths(environment, step.ToolPaths)
 	sandbox := step.Sandbox
 	if step.Sandbox.Enabled {
 		environment = isolateSandboxEnvironment(environment, trustedEnvironment, temporaryRoot)
@@ -402,6 +405,33 @@ func setEnvironment(environment []string, name, value string) []string {
 		}
 	}
 	return append(environment, prefix+value)
+}
+
+func prependTrustedToolPaths(environment []string, toolPaths []string) []string {
+	if len(toolPaths) == 0 {
+		return environment
+	}
+	values := environmentMap(environment)
+	paths := make([]string, 0, len(toolPaths)+8)
+	seen := make(map[string]struct{}, len(toolPaths)+8)
+	appendPath := func(path string) {
+		if path == "" || strings.ContainsAny(path, "\x00\r\n") || !filepath.IsAbs(path) {
+			return
+		}
+		path = filepath.Clean(path)
+		if _, exists := seen[path]; exists {
+			return
+		}
+		seen[path] = struct{}{}
+		paths = append(paths, path)
+	}
+	for _, path := range toolPaths {
+		appendPath(path)
+	}
+	for _, path := range filepath.SplitList(values["PATH"]) {
+		appendPath(path)
+	}
+	return setEnvironment(environment, "PATH", strings.Join(paths, string(filepath.ListSeparator)))
 }
 
 func unsetEnvironment(environment []string, name string) []string {

@@ -110,7 +110,7 @@ public final class ReleasePlaneModel {
   }
 
   @discardableResult
-  public func registerProject(path: String) async -> Project? {
+  public func registerProject(path: String, profilePath: String? = nil) async -> Project? {
     guard !isAddingProject else { return nil }
     let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !path.isEmpty else { return nil }
@@ -119,7 +119,9 @@ public final class ReleasePlaneModel {
     defer { isAddingProject = false }
 
     do {
-      let project = try await service.registerProject(RegisterProjectRequest(path: path))
+      let project = try await service.registerProject(
+        RegisterProjectRequest(path: path, profilePath: profilePath)
+      )
       projects.removeAll { $0.id == project.id }
       projects.append(project)
       projects.sort {

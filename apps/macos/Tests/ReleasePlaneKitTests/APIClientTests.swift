@@ -237,23 +237,29 @@ struct APIClientTests {
     #expect(requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer late-token")
   }
 
-  @Test("POST project sends path approval and decodes the created project")
+  @Test("POST project sends path, local profile, and approval")
   func registersProject() async throws {
     let transport = RecordingTransport { _ in
       .json(
-        #"{"id":"new-project","name":"New Project","path":"/work/new-project","defaultBranch":"main","forge":"github","approved":true,"manifestDigest":"digest-new","createdAt":"2026-07-09T15:00:00Z","updatedAt":"2026-07-09T15:00:00Z"}"#,
+        #"{"id":"new-project","name":"New Project","path":"/work/new-project","defaultBranch":"main","forge":"github","approved":true,"manifestDigest":"digest-new","manifestSource":"local-profile","profilePath":"/profiles/new-project.yaml","createdAt":"2026-07-09T15:00:00Z","updatedAt":"2026-07-09T15:00:00Z"}"#,
         statusCode: 201
       )
     }
     let client = makeClient(transport: transport)
 
     let project = try await client.registerProject(
-      RegisterProjectRequest(path: "/work/new-project", approve: true)
+      RegisterProjectRequest(
+        path: "/work/new-project",
+        profilePath: "/profiles/new-project.yaml",
+        approve: true
+      )
     )
 
     #expect(project.id == "new-project")
     #expect(project.approved)
     #expect(project.environments.isEmpty)
+    #expect(project.manifestSource == "local-profile")
+    #expect(project.profilePath == "/profiles/new-project.yaml")
 
     let requests = await transport.recordedRequests()
     let request = try #require(requests.first)
@@ -267,8 +273,9 @@ struct APIClientTests {
     let object = try #require(
       JSONSerialization.jsonObject(with: body) as? [String: Any]
     )
-    #expect(object.count == 2)
+    #expect(object.count == 3)
     #expect(object["path"] as? String == "/work/new-project")
+    #expect(object["profilePath"] as? String == "/profiles/new-project.yaml")
     #expect(object["approve"] as? Bool == true)
   }
 

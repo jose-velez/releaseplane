@@ -33,6 +33,8 @@ type ProjectDTO struct {
 	Forge          string    `json:"forge"`
 	Approved       bool      `json:"approved"`
 	ManifestDigest string    `json:"manifestDigest"`
+	ManifestSource string    `json:"manifestSource"`
+	ProfilePath    string    `json:"profilePath,omitempty"`
 	Environments   []string  `json:"environments"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
@@ -108,14 +110,15 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"projects": result})
 	case http.MethodPost:
 		var request struct {
-			Path    string `json:"path"`
-			Approve bool   `json:"approve"`
+			Path        string `json:"path"`
+			ProfilePath string `json:"profilePath,omitempty"`
+			Approve     bool   `json:"approve"`
 		}
 		if err := decodeJSON(r, &request); err != nil {
 			writeProblem(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		project, err := s.Control.RegisterProject(r.Context(), request.Path, request.Approve)
+		project, err := s.Control.RegisterProjectWithProfile(r.Context(), request.Path, request.ProfilePath, request.Approve)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -310,13 +313,19 @@ func (s *Server) runDTO(ctx context.Context, run store.Run) (RunDTO, error) {
 func projectDTO(project store.Project) ProjectDTO {
 	var metadata control.ProjectMetadata
 	_ = json.Unmarshal(project.Payload, &metadata)
-	return ProjectDTO{
+	result := ProjectDTO{
 		ID: project.ID, Name: project.Name, Path: project.RepositoryPath,
 		DefaultBranch: project.DefaultBranch, Forge: project.Forge,
 		Approved: metadata.Approved, ManifestDigest: metadata.ManifestDigest,
-		Environments: metadata.Environments,
-		CreatedAt:    project.CreatedAt, UpdatedAt: project.UpdatedAt,
+		ManifestSource: string(control.ManifestSourceRepository),
+		Environments:   metadata.Environments,
+		CreatedAt:      project.CreatedAt, UpdatedAt: project.UpdatedAt,
 	}
+	if metadata.ManifestSource != "" {
+		result.ManifestSource = string(metadata.ManifestSource)
+	}
+	result.ProfilePath = metadata.ProfilePath
+	return result
 }
 
 func apiRunStatus(status store.RunStatus) string {

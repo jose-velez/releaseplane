@@ -16,6 +16,9 @@ ReleasePlane assumes the local operator and operating system account are trusted
 - Pipeline checks cannot receive secret bindings. Secrets are allowed only at deployment and verification boundaries.
 - Repository-controlled Compose files are disabled unless `policy.allowPrivilegedContainers` explicitly accepts their host-mount authority.
 - A repository manifest cannot execute until its content digest is approved locally.
+- An external local profile must resolve to a regular file outside the repository. Its canonical path, digest, repository path, and Git-origin identity are bound into registration and run evidence. Its raw approved bytes are frozen for queued runs.
+- Only an approved external local profile can declare a trusted post-deployment verification host step. Pre-merge checks always remain sandboxed. Trusted verification deliberately crosses the ordinary host sandbox boundary but inherits a fixed credential/tool allowlist rather than the daemon's full environment.
+- Project-specific host tool paths can come only from an approved external profile, must resolve outside the repository, and are included in the sandbox read boundary. Repository revisions cannot redirect `PATH`.
 - Forks and untrusted revisions receive no secrets or mutating adapters.
 - Agent output is schema-validated and treated as advisory input.
 - Agent repair attempts cannot modify ReleasePlane/GitHub policy, dependency manifests and lockfiles, common build/test configuration, container definitions, or repository scripts. Detached repair commits are preserved on a local `releaseplane/repairs/<run-id>` branch; a Ship run containing repairs always requires local approval.

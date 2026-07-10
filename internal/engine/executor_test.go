@@ -53,6 +53,31 @@ func TestShellExecutorSandboxIntegration(t *testing.T) {
 	}
 }
 
+func TestShellExecutorSandboxAllowsPinnedToolPath(t *testing.T) {
+	if os.Getenv("RELEASEPLANE_RUN_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set RELEASEPLANE_RUN_SANDBOX_INTEGRATION=1 to exercise macOS sandbox-exec")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox integration")
+	}
+	toolDirectory := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(toolDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(toolDirectory, "releaseplane-fixture-tool")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf pinned-tool\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result := (ShellExecutor{}).Run(context.Background(), Step{
+		ID: "pinned-tool", Command: "releaseplane-fixture-tool",
+		WorkingDirectory: t.TempDir(), ToolPaths: []string{toolDirectory},
+		Sandbox: SandboxPolicy{Enabled: true}, Timeout: 10 * time.Second,
+	}, nil)
+	if result.Status != StepSucceeded || !strings.Contains(result.Output, "pinned-tool") {
+		t.Fatalf("pinned tool step = %+v", result)
+	}
+}
+
 func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	got := environmentMap(isolateSandboxEnvironment(
@@ -78,6 +103,20 @@ func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	}
 	if _, exposed := got["RELEASEPLANE_XCRUN_CACHE_PATH"]; exposed {
 		t.Fatalf("internal sandbox authority leaked into the step environment: %#v", got)
+	}
+}
+
+func TestPrependTrustedToolPaths(t *testing.T) {
+	environment := prependTrustedToolPaths(
+		[]string{"HOME=/tmp/home", "PATH=/usr/bin:/bin"},
+		[]string{"/opt/project/node/bin", "/usr/bin", "relative/bin", "/opt/project/node/bin"},
+	)
+	values := environmentMap(environment)
+	if got, want := values["PATH"], "/opt/project/node/bin:/usr/bin:/bin"; got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
+	}
+	if values["HOME"] != "/tmp/home" {
+		t.Fatalf("HOME changed: %#v", values)
 	}
 }
 

@@ -20,5 +20,9 @@ let package = Package(
       name: "ReleasePlaneKitTests",
       dependencies: ["ReleasePlaneKit"]
     ),
+    .testTarget(
+      name: "ReleasePlaneMacTests",
+      dependencies: ["ReleasePlaneMac"]
+    ),
   ]
 )

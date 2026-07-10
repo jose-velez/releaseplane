@@ -16,7 +16,9 @@ const (
 	defaultRepairIterations          = 3
 	defaultRuntime                   = RuntimeHost
 	defaultTimeoutSeconds            = 1800
+	defaultStepTrusted               = false
 	defaultStepRequired              = true
+	defaultDeploymentTimeoutSeconds  = 1800
 	defaultDeploymentApproval        = ApprovalPolicy
 	defaultAutonomy                  = AutonomyShip
 	defaultResourceWeight            = 1
@@ -85,10 +87,11 @@ type rawManifest struct {
 }
 
 type rawProject struct {
-	ID            string  `yaml:"id"`
-	Name          string  `yaml:"name"`
-	DefaultBranch *string `yaml:"defaultBranch"`
-	Forge         *Forge  `yaml:"forge"`
+	ID            string   `yaml:"id"`
+	Name          string   `yaml:"name"`
+	DefaultBranch *string  `yaml:"defaultBranch"`
+	Forge         *Forge   `yaml:"forge"`
+	ToolPaths     []string `yaml:"toolPaths"`
 }
 
 type rawPipeline struct {
@@ -112,20 +115,22 @@ type rawStep struct {
 	Env            map[string]string `yaml:"env"`
 	Secrets        map[string]string `yaml:"secrets"`
 	Network        *bool             `yaml:"network"`
+	Trusted        *bool             `yaml:"trusted"`
 	Proof          *Proof            `yaml:"proof"`
 	TimeoutSeconds *int              `yaml:"timeoutSeconds"`
 	Required       *bool             `yaml:"required"`
 }
 
 type rawDeployment struct {
-	Adapter      DeploymentAdapter `yaml:"adapter"`
-	Run          string            `yaml:"run"`
-	URL          string            `yaml:"url"`
-	Verify       []rawStep         `yaml:"verify"`
-	Approval     *Approval         `yaml:"approval"`
-	Secrets      map[string]string `yaml:"secrets"`
-	AppID        string            `yaml:"appId"`
-	ForceRebuild bool              `yaml:"forceRebuild"`
+	Adapter        DeploymentAdapter `yaml:"adapter"`
+	Run            string            `yaml:"run"`
+	URL            string            `yaml:"url"`
+	Verify         []rawStep         `yaml:"verify"`
+	Approval       *Approval         `yaml:"approval"`
+	Secrets        map[string]string `yaml:"secrets"`
+	AppID          string            `yaml:"appId"`
+	ForceRebuild   bool              `yaml:"forceRebuild"`
+	TimeoutSeconds *int              `yaml:"timeoutSeconds"`
 }
 
 type rawPolicy struct {
@@ -152,6 +157,7 @@ func normalize(raw rawManifest) *Manifest {
 			Name:          raw.Project.Name,
 			DefaultBranch: defaultBranch,
 			Forge:         ForgeLocal,
+			ToolPaths:     append([]string{}, raw.Project.ToolPaths...),
 		}
 		if raw.Project.DefaultBranch != nil {
 			manifest.Project.DefaultBranch = *raw.Project.DefaultBranch
@@ -188,16 +194,20 @@ func normalize(raw rawManifest) *Manifest {
 		manifest.Deployments = make(map[string]Deployment, len(raw.Deployments))
 		for name, source := range raw.Deployments {
 			deployment := Deployment{
-				Adapter:      source.Adapter,
-				Run:          source.Run,
-				URL:          source.URL,
-				Approval:     defaultDeploymentApproval,
-				Secrets:      cloneStringMap(source.Secrets),
-				AppID:        source.AppID,
-				ForceRebuild: source.ForceRebuild,
+				Adapter:        source.Adapter,
+				Run:            source.Run,
+				URL:            source.URL,
+				Approval:       defaultDeploymentApproval,
+				Secrets:        cloneStringMap(source.Secrets),
+				AppID:          source.AppID,
+				ForceRebuild:   source.ForceRebuild,
+				TimeoutSeconds: defaultDeploymentTimeoutSeconds,
 			}
 			if source.Approval != nil {
 				deployment.Approval = *source.Approval
+			}
+			if source.TimeoutSeconds != nil {
+				deployment.TimeoutSeconds = *source.TimeoutSeconds
 			}
 			if source.Verify != nil {
 				deployment.Verify = make([]Step, len(source.Verify))
@@ -238,6 +248,7 @@ func normalizeStep(raw rawStep) Step {
 		ComposeService: raw.ComposeService,
 		Env:            cloneStringMap(raw.Env),
 		Secrets:        cloneStringMap(raw.Secrets),
+		Trusted:        defaultStepTrusted,
 		Proof:          ProofNone,
 		TimeoutSeconds: defaultTimeoutSeconds,
 		Required:       defaultStepRequired,
@@ -247,6 +258,9 @@ func normalizeStep(raw rawStep) Step {
 	}
 	if raw.Network != nil {
 		step.Network = *raw.Network
+	}
+	if raw.Trusted != nil {
+		step.Trusted = *raw.Trusted
 	}
 	if raw.Proof != nil {
 		step.Proof = *raw.Proof
