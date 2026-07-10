@@ -86,19 +86,9 @@ func (r CodexReviewer) Review(ctx context.Context, request ReviewRequest) (Revie
 	if err := os.WriteFile(schemaPath, []byte(reviewSchema), 0o600); err != nil {
 		return ReviewReport{}, fmt.Errorf("write review schema: %w", err)
 	}
-	prompt := request.Prompt
-	if prompt == "" {
-		prompt = defaultReviewPrompt
-	}
-	arguments := []string{
-		"exec", "review",
-		"--base", base,
-		"--json",
-		"--ephemeral",
-		"--output-schema", schemaPath,
-		"--output-last-message", resultPath,
-		"-c", `sandbox_mode="read-only"`,
-		prompt,
+	arguments, err := codexReviewArguments(request.Repository, base, schemaPath, resultPath, request.Prompt)
+	if err != nil {
+		return ReviewReport{}, err
 	}
 	cmd := exec.CommandContext(ctx, executable, arguments...)
 	cmd.Dir = request.Repository
@@ -112,6 +102,26 @@ func (r CodexReviewer) Review(ctx context.Context, request ReviewRequest) (Revie
 		return ReviewReport{}, fmt.Errorf("read codex result: %w", err)
 	}
 	return ParseReviewReport(data)
+}
+
+func codexReviewArguments(repository, base, schemaPath, resultPath, customPrompt string) ([]string, error) {
+	if strings.TrimSpace(repository) == "" || strings.TrimSpace(base) == "" {
+		return nil, errors.New("repository and pinned review base are required")
+	}
+	prompt := fmt.Sprintf(`Review the committed candidate at HEAD against the pinned base ref %q. Inspect the complete diff and relevant surrounding code. Report only real release risks: correctness, security, privacy, data loss, concurrency, migrations, backward compatibility, missing validation, and user-visible regressions. Do not edit files, commit, push, merge, or execute mutating commands. Mark every critical or high-severity finding as blocking. Return only the schema-constrained JSON report.`, base)
+	if custom := strings.TrimSpace(customPrompt); custom != "" {
+		prompt += "\n\nAdditional review instructions:\n" + custom
+	}
+	return []string{
+		"exec",
+		"--sandbox", "read-only",
+		"--json",
+		"--ephemeral",
+		"--output-schema", schemaPath,
+		"--output-last-message", resultPath,
+		"-C", repository,
+		prompt,
+	}, nil
 }
 
 func ParseReviewReport(data []byte) (ReviewReport, error) {
@@ -200,8 +210,6 @@ func truncate(value string, limit int) string {
 	}
 	return value[:limit] + "\n[truncated]"
 }
-
-const defaultReviewPrompt = `Review this candidate for release-blocking defects. Prioritize correctness, security and privacy, data loss, races, migrations, backward compatibility, missing tests, and user-visible regressions. Do not edit files. Return only the schema-constrained report.`
 
 const reviewSchema = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
