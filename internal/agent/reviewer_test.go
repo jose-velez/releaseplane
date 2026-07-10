@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodexReviewArgumentsPinBaseInSchemaConstrainedPrompt(t *testing.T) {
@@ -16,7 +21,7 @@ func TestCodexReviewArgumentsPinBaseInSchemaConstrainedPrompt(t *testing.T) {
 		}
 	}
 	joined := strings.Join(arguments, "\n")
-	for _, expected := range []string{"--sandbox\nread-only", "--output-schema\n/tmp/schema.json", "-C\n/repo", `pinned base ref "origin/main"`} {
+	for _, expected := range []string{"exec\nreview", "--base\norigin/main", "--output-schema\n/tmp/schema.json", "--ignore-user-config", "--ignore-rules", `pinned base ref "origin/main"`} {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("arguments %#v missing %q", arguments, expected)
 		}
@@ -57,5 +62,27 @@ func TestParseReviewReportRejectsInvalidFinding(t *testing.T) {
 	_, err := ParseReviewReport([]byte(`{"summary":"bad","findings":[{"severity":"urgent","title":"x","body":"y","confidence":2,"blocking":true}]}`))
 	if err == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+func TestCodexReviewerStopsHungProcessAtConfiguredTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	repository := t.TempDir()
+	executable := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err := (CodexReviewer{Executable: executable, Timeout: 50 * time.Millisecond}).Review(context.Background(), ReviewRequest{
+		Repository: repository,
+		BaseBranch: "main",
+	})
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("Review() error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("hung reviewer stopped after %s", elapsed)
 	}
 }

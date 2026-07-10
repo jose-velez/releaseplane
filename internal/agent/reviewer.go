@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type Severity string
@@ -58,11 +59,18 @@ type Repairer interface {
 
 type CodexReviewer struct {
 	Executable string
+	Timeout    time.Duration
 }
 
 type CodexRepairer struct {
 	Executable string
+	Timeout    time.Duration
 }
+
+const (
+	defaultReviewTimeout = 10 * time.Minute
+	defaultRepairTimeout = 20 * time.Minute
+)
 
 func (r CodexReviewer) Review(ctx context.Context, request ReviewRequest) (ReviewReport, error) {
 	if request.Repository == "" {
@@ -90,11 +98,20 @@ func (r CodexReviewer) Review(ctx context.Context, request ReviewRequest) (Revie
 	if err != nil {
 		return ReviewReport{}, err
 	}
-	cmd := exec.CommandContext(ctx, executable, arguments...)
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = defaultReviewTimeout
+	}
+	reviewContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(reviewContext, executable, arguments...)
 	cmd.Dir = request.Repository
 	cmd.Env = safeAgentEnvironment()
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
+		if contextErr := reviewContext.Err(); contextErr != nil {
+			return ReviewReport{}, fmt.Errorf("codex review stopped after %s: %w", timeout, contextErr)
+		}
 		return ReviewReport{}, fmt.Errorf("codex review failed: %w: %s", runErr, truncate(string(output), 8<<10))
 	}
 	data, err := os.ReadFile(resultPath)
@@ -113,13 +130,14 @@ func codexReviewArguments(repository, base, schemaPath, resultPath, customPrompt
 		prompt += "\n\nAdditional review instructions:\n" + custom
 	}
 	return []string{
-		"exec",
-		"--sandbox", "read-only",
+		"exec", "review",
+		"--base", base,
 		"--json",
 		"--ephemeral",
+		"--ignore-user-config",
+		"--ignore-rules",
 		"--output-schema", schemaPath,
 		"--output-last-message", resultPath,
-		"-C", repository,
 		prompt,
 	}, nil
 }
@@ -167,10 +185,19 @@ func (r CodexRepairer) Repair(ctx context.Context, request RepairRequest) error 
 
 Base: %s
 Findings: %s`, request.Attempt, request.BaseBranch, findings)
-	cmd := exec.CommandContext(ctx, executable, "exec", "--sandbox", "workspace-write", "--ephemeral", "--json", "-C", request.Repository, prompt)
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = defaultRepairTimeout
+	}
+	repairContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(repairContext, executable, "exec", "--sandbox", "workspace-write", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json", "-C", request.Repository, prompt)
 	cmd.Env = safeAgentEnvironment()
 	output, runErr := cmd.CombinedOutput()
 	if runErr != nil {
+		if contextErr := repairContext.Err(); contextErr != nil {
+			return fmt.Errorf("codex repair stopped after %s: %w", timeout, contextErr)
+		}
 		return fmt.Errorf("codex repair failed: %w: %s", runErr, truncate(string(output), 8<<10))
 	}
 	return nil
