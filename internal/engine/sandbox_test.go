@@ -58,7 +58,10 @@ func TestMacOSSandboxProfileScopesFilesAndImportsSystemRules(t *testing.T) {
 		"(literal \"/work/project\")",
 		"(literal \"/isolated\")",
 		"(literal \"/toolchains/go\")",
+		"(literal \"/toolchains/go-mod\")",
 		"(literal \"/toolchains/bin\")",
+		"(literal \"/Applications/Xcode.app/Contents\")",
+		"(literal \"/Applications/Xcode.app/Contents/Developer\")",
 		"(literal \"/repo/.git\")",
 		"(literal \"/shared/build\")",
 	} {
@@ -189,6 +192,8 @@ func sandboxTestRequest() shellInvocationRequest {
 		TrustedEnvironment: []string{
 			"PATH=/toolchains/bin:/usr/bin",
 			"GOROOT=/toolchains/go",
+			"GOMODCACHE=/toolchains/go-mod",
+			"DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
 		},
 		Sandbox: SandboxPolicy{
 			Enabled:       true,

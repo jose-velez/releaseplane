@@ -39,6 +39,8 @@ ReleasePlane.app/Contents/Resources/releaseplane
 
 On launch, the app runs that exact bundled executable with the `daemon` argument and appends its output to `~/.releaseplane/daemon.log`. It does not install or search for a system-wide executable. If the resource is absent—as it is during ordinary SwiftPM builds and unit tests—the app does nothing. A bundled daemon that exits because another daemon already owns the local endpoint does not interrupt the menu-bar client.
 
+The packaged app adds the standard Apple Silicon Homebrew, Intel Homebrew, and system binary directories to the daemon's inherited `PATH`. Set `RELEASEPLANE_TOOL_PATH` to a colon-separated list of additional absolute tool directories when using a version manager or nonstandard installation.
+
 ## Test
 
 ```bash

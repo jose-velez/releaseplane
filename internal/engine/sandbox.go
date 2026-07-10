@@ -100,6 +100,9 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 	for _, name := range sandboxReadableEnvironmentPaths {
 		for _, path := range splitEnvironmentPaths(name, trustedEnvironment[name]) {
 			addSandboxPath(readable, path)
+			if name == "DEVELOPER_DIR" && filepath.Base(path) == "Developer" {
+				addSandboxPath(readable, filepath.Dir(path))
+			}
 		}
 	}
 	for _, path := range filepath.SplitList(trustedEnvironment["PATH"]) {
@@ -135,6 +138,7 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 var sandboxReadableEnvironmentPaths = []string{
 	"GOROOT",
 	"GOTOOLDIR",
+	"GOMODCACHE",
 	"JAVA_HOME",
 	"SDKROOT",
 	"DEVELOPER_DIR",

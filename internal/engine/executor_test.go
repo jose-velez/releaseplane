@@ -48,8 +48,8 @@ func TestShellExecutorSandboxIntegration(t *testing.T) {
 func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	got := environmentMap(isolateSandboxEnvironment(
-		[]string{"PATH=/attacker/bin", "HOME=/attacker", "GOCACHE=/attacker/cache", "GOROOT=/attacker/go"},
-		[]string{"PATH=/trusted/bin:/usr/bin", "GOROOT=/trusted/go"},
+		[]string{"PATH=/attacker/bin", "HOME=/attacker", "GOCACHE=/attacker/cache", "GOROOT=/attacker/go", "GOMODCACHE=/attacker/mod"},
+		[]string{"PATH=/trusted/bin:/usr/bin", "GOROOT=/trusted/go", "GOMODCACHE=/trusted/go-mod"},
 		root,
 	))
 	if got["PATH"] != "/trusted/bin:/usr/bin" || got["GOROOT"] != "/trusted/go" {
@@ -57,7 +57,7 @@ func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	}
 	for name, value := range map[string]string{
 		"HOME": root + "/home", "TMPDIR": root + "/tmp", "GOCACHE": root + "/cache/go-build",
-		"GOMODCACHE": root + "/cache/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm",
+		"GOMODCACHE": "/trusted/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm",
 	} {
 		if got[name] != value {
 			t.Errorf("%s = %q, want %q", name, got[name], value)

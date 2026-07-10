@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -89,6 +90,7 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 	// profile, even when a caller bypasses config validation.
 	trustedEnvironment := inheritedEnvironment(inherit, nil)
 	trustedEnvironment = addTrustedDeveloperDirectory(trustedEnvironment)
+	trustedEnvironment = addTrustedGoToolchain(trustedEnvironment)
 	temporaryRoot := ""
 	temporaryHome := ""
 	if step.Sandbox.Enabled {
@@ -271,21 +273,79 @@ func addTrustedDeveloperDirectory(environment []string) []string {
 	if runtime.GOOS != "darwin" {
 		return environment
 	}
-	for _, entry := range environment {
-		if strings.HasPrefix(entry, "DEVELOPER_DIR=") && strings.TrimPrefix(entry, "DEVELOPER_DIR=") != "" {
+	values := environmentMap(environment)
+	directory := strings.TrimSpace(values["DEVELOPER_DIR"])
+	if directory == "" {
+		command := exec.Command("/usr/bin/xcode-select", "-p")
+		output, err := command.Output()
+		if err != nil {
 			return environment
 		}
+		directory = strings.TrimSpace(string(output))
 	}
-	command := exec.Command("/usr/bin/xcode-select", "-p")
+	if !filepath.IsAbs(directory) {
+		return environment
+	}
+	environment = setEnvironment(environment, "DEVELOPER_DIR", directory)
+	if values["SDKROOT"] == "" {
+		sdk := filepath.Join(directory, "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk")
+		if _, err := os.Stat(sdk); err == nil {
+			environment = setEnvironment(environment, "SDKROOT", sdk)
+		}
+	}
+	toolchainBin := filepath.Join(directory, "Toolchains", "XcodeDefault.xctoolchain", "usr", "bin")
+	developerBin := filepath.Join(directory, "usr", "bin")
+	environment = setEnvironment(environment, "PATH", prependExistingPathDirectories(environmentMap(environment)["PATH"], toolchainBin, developerBin))
+	return environment
+}
+
+func addTrustedGoToolchain(environment []string) []string {
+	values := environmentMap(environment)
+	if values["GOMODCACHE"] != "" && values["GOROOT"] != "" && values["GOTOOLDIR"] != "" {
+		return environment
+	}
+	goExecutable, err := exec.LookPath("go")
+	if err != nil || !filepath.IsAbs(goExecutable) {
+		return environment
+	}
+	command := exec.Command(goExecutable, "env", "-json", "GOMODCACHE", "GOROOT", "GOTOOLDIR")
 	output, err := command.Output()
 	if err != nil {
 		return environment
 	}
-	directory := strings.TrimSpace(string(output))
-	if !filepath.IsAbs(directory) {
+	var discovered map[string]string
+	if json.Unmarshal(output, &discovered) != nil {
 		return environment
 	}
-	return append(environment, "DEVELOPER_DIR="+directory)
+	for _, name := range []string{"GOMODCACHE", "GOROOT", "GOTOOLDIR"} {
+		if values[name] != "" {
+			continue
+		}
+		if path := strings.TrimSpace(discovered[name]); filepath.IsAbs(path) {
+			environment = setEnvironment(environment, name, path)
+		}
+	}
+	return environment
+}
+
+func prependExistingPathDirectories(path string, candidates ...string) string {
+	ordered := make([]string, 0, len(candidates)+len(filepath.SplitList(path)))
+	seen := make(map[string]struct{})
+	for _, candidate := range append(candidates, filepath.SplitList(path)...) {
+		candidate = filepath.Clean(candidate)
+		if candidate == "." || !filepath.IsAbs(candidate) {
+			continue
+		}
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		if _, exists := seen[candidate]; exists {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		ordered = append(ordered, candidate)
+	}
+	return strings.Join(ordered, string(filepath.ListSeparator))
 }
 
 func contains(values []string, wanted string) bool {
@@ -356,7 +416,7 @@ func isolateSandboxEnvironment(environment, trusted []string, root string) []str
 	}
 
 	trustedValues := environmentMap(trusted)
-	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME"} {
+	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "GOMODCACHE", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME"} {
 		environment = unsetEnvironment(environment, name)
 		if value := trustedValues[name]; value != "" {
 			environment = setEnvironment(environment, name, value)

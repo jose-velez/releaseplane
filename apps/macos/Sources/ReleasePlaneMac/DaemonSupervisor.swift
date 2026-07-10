@@ -64,6 +64,7 @@ final class DaemonSupervisor {
       process.executableURL = executableURL
       process.arguments = ["daemon"]
       process.currentDirectoryURL = homeDirectory
+      process.environment = daemonEnvironment()
       process.standardInput = FileHandle.nullDevice
       process.standardOutput = logHandle
       process.standardError = logHandle
@@ -85,5 +86,30 @@ final class DaemonSupervisor {
   private func writeLogLine(_ message: String, to handle: FileHandle) throws {
     let timestamp = ISO8601DateFormatter().string(from: Date())
     try handle.write(contentsOf: Data("[\(timestamp)] \(message)\n".utf8))
+  }
+
+  private func daemonEnvironment(
+    inherited: [String: String] = ProcessInfo.processInfo.environment
+  ) -> [String: String] {
+    var environment = inherited
+    let configured = inherited["RELEASEPLANE_TOOL_PATH"]?
+      .split(separator: ":")
+      .map(String.init) ?? []
+    let existing = inherited["PATH"]?
+      .split(separator: ":")
+      .map(String.init) ?? []
+    let common = [
+      "/opt/homebrew/bin", "/opt/homebrew/sbin",
+      "/usr/local/bin", "/usr/local/sbin",
+      "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+    ]
+    var seen = Set<String>()
+    let path = (configured + common + existing).filter { candidate in
+      guard candidate.hasPrefix("/"), !seen.contains(candidate) else { return false }
+      seen.insert(candidate)
+      return true
+    }
+    environment["PATH"] = path.joined(separator: ":")
+    return environment
   }
 }
