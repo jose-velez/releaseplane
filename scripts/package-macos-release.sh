@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="${0:A:h:h}"
 GO_BINARY="${GO:-go}"
+MODULE_CACHE="${GOMODCACHE:-$ROOT/.build/go-mod-cache}"
 VERSION="${RELEASEPLANE_VERSION:-$(<"$ROOT/VERSION")}"
 ARCH="$(uname -m)"
 APP="$ROOT/dist/ReleasePlane.app"
@@ -32,12 +33,15 @@ ditto "$APP" "$STAGE/ReleasePlane.app"
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT/packaging/INSTALL.md" "$STAGE/"
 print "Source: https://github.com/jose-velez/releaseplane/tree/v$VERSION" > "$STAGE/SOURCE.txt"
 
-GOCACHE="${GOCACHE:-$ROOT/.build/go-cache}" \
-GOMODCACHE="${GOMODCACHE:-$ROOT/.build/go-mod-cache}" \
-  "$GO_BINARY" list -m -f '{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}' all > "$MODULES_FILE"
+"$GO_BINARY" version -m "$APP/Contents/Resources/releaseplane" > "$MODULES_FILE"
 
-while IFS=$'\t' read -r module moduleVersion moduleDirectory; do
-  [[ -n "$module" && -d "$moduleDirectory" ]] || continue
+while IFS=$'\t' read -r kind module moduleVersion checksum; do
+  [[ "$kind" == "dep" ]] || continue
+  moduleDirectory="$MODULE_CACHE/$module@$moduleVersion"
+  if [[ ! -d "$moduleDirectory" ]]; then
+    print -u2 "Compiled dependency is missing from GOMODCACHE: $module@$moduleVersion"
+    exit 1
+  fi
   destination="$STAGE/THIRD_PARTY_NOTICES/${module//\//__}@$moduleVersion"
   mkdir -p "$destination"
   while IFS= read -r license; do
@@ -45,6 +49,12 @@ while IFS=$'\t' read -r module moduleVersion moduleDirectory; do
     cp "$license" "$destination/${relative//\//__}"
   done < <(find "$moduleDirectory" -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) | sort)
 done < "$MODULES_FILE"
+
+goRoot="$($GO_BINARY env GOROOT)"
+if [[ -f "$goRoot/LICENSE" ]]; then
+  mkdir -p "$STAGE/THIRD_PARTY_NOTICES/go-toolchain"
+  cp "$goRoot/LICENSE" "$STAGE/THIRD_PARTY_NOTICES/go-toolchain/LICENSE"
+fi
 
 ditto -c -k --sequesterRsrc --keepParent "$STAGE" "$ARCHIVE"
 checksum="$(shasum -a 256 "$ARCHIVE" | cut -d ' ' -f 1)"
