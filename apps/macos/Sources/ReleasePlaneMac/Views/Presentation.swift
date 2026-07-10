@@ -53,13 +53,47 @@ final class PresentationSettings {
     return "branch-\(formatted(index))"
   }
 
-  func environmentName(_ environment: String, runs: [ReleaseRun]) -> String {
+  func environmentName(
+    _ environment: String,
+    projects: [Project] = [],
+    runs: [ReleaseRun]
+  ) -> String {
     guard contentModeEnabled else { return environment }
-    let environments = Set(runs.map(\.environment) + [environment])
-      .filter { !$0.isEmpty }
-      .sorted()
+    let environments = Set(
+      projects.flatMap(\.environments) + runs.map(\.environment) + [environment]
+    )
+    .filter { !$0.isEmpty }
+    .sorted()
     let index = environments.firstIndex(of: environment).map { $0 + 1 } ?? 1
     return "environment-\(formatted(index))"
+  }
+
+  func stepName(_ name: String, index: Int) -> String {
+    guard contentModeEnabled else { return name }
+    return "Step \(formatted(index + 1))"
+  }
+
+  func approvalStepName(_ stepID: String?) -> String? {
+    guard let stepID, !stepID.isEmpty else { return nil }
+    return contentModeEnabled ? "Release gate" : stepID
+  }
+
+  func manifestLabel(_ digest: String) -> String {
+    contentModeEnabled ? "Manifest approved" : "Manifest \(digest.shortDigest)"
+  }
+
+  func diagnosticText(_ value: String?) -> String? {
+    guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return nil
+    }
+    return contentModeEnabled
+      ? "Diagnostic hidden while Content Mode is on."
+      : value
+  }
+
+  func evidenceValue(_ value: String?) -> String {
+    guard let value, !value.isEmpty else { return "—" }
+    return contentModeEnabled ? "hidden" : value
   }
 
   private func projectIndex(for projectID: String, projects: [Project]) -> Int {
@@ -115,6 +149,7 @@ extension RunStatus {
     case .failed: "xmark.circle.fill"
     case .cancelled: "minus.circle.fill"
     case .interrupted: "exclamationmark.octagon.fill"
+    case .unknown where isActive: "arrow.triangle.2.circlepath"
     case .unknown: "questionmark.circle.fill"
     }
   }
@@ -127,6 +162,7 @@ extension RunStatus {
     case .failed: .red
     case .cancelled: .secondary
     case .interrupted: .orange
+    case .unknown where isActive: .blue
     case .unknown: .secondary
     }
   }

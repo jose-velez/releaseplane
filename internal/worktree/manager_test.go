@@ -2,9 +2,11 @@ package worktree
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -31,6 +33,68 @@ func TestPrepareAndRemove(t *testing.T) {
 	}
 }
 
+func TestControlPlaneGitDisablesHooksAndFSMonitor(t *testing.T) {
+	repository := createRepository(t)
+	sentinelRoot := t.TempDir()
+	hookSentinel := filepath.Join(sentinelRoot, "hook-ran")
+	monitorSentinel := filepath.Join(sentinelRoot, "monitor-ran")
+	hooks := filepath.Join(repository, ".git", "hooks")
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\n", hookSentinel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	monitor := filepath.Join(sentinelRoot, "fsmonitor")
+	if err := os.WriteFile(monitor, []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\nprintf '{}\\n'\n", monitorSentinel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repository, "git", "config", "core.fsmonitor", monitor)
+
+	manager := Manager{Root: filepath.Join(t.TempDir(), "worktrees")}
+	checkout, err := manager.Prepare(context.Background(), repository, "guarded", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Remove(context.Background(), checkout)
+	if _, err := manager.IsClean(context.Background(), checkout.Path); err != nil {
+		t.Fatal(err)
+	}
+	for _, sentinel := range []string{hookSentinel, monitorSentinel} {
+		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+			t.Fatalf("repository executable configuration ran: %s (stat err: %v)", sentinel, err)
+		}
+	}
+}
+
+func TestCommitAllDoesNotRunConfiguredLFSFilter(t *testing.T) {
+	repository := createRepository(t)
+	sentinel := filepath.Join(t.TempDir(), "lfs-filter-ran")
+	filter := filepath.Join(t.TempDir(), "lfs-filter")
+	if err := os.WriteFile(filter, []byte(fmt.Sprintf("#!/bin/sh\nprintf ran > %q\ncat\n", sentinel)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repository, "git", "config", "filter.lfs.clean", filter)
+	run(t, repository, "git", "config", "filter.lfs.smudge", filter)
+	run(t, repository, "git", "config", "filter.lfs.required", "true")
+
+	manager := Manager{Root: filepath.Join(t.TempDir(), "worktrees")}
+	checkout, err := manager.Prepare(context.Background(), repository, "lfs-guarded", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Remove(context.Background(), checkout)
+	if err := os.WriteFile(filepath.Join(checkout.Path, ".gitattributes"), []byte("*.txt filter=lfs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout.Path, "repair.txt"), []byte("raw repair\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CommitAll(context.Background(), checkout, "fix: guarded repair"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Git LFS filter executed (stat err: %v)", err)
+	}
+}
+
 func TestRejectsUnsafeRunID(t *testing.T) {
 	_, err := (Manager{Root: t.TempDir()}).Prepare(context.Background(), createRepository(t), "../escape", "HEAD")
 	if err == nil {
@@ -51,6 +115,71 @@ func TestIsClean(t *testing.T) {
 	clean, err = manager.IsClean(context.Background(), repository)
 	if err != nil || clean {
 		t.Fatalf("expected dirty repository: clean=%v err=%v", clean, err)
+	}
+}
+
+func TestChangedPathsBetweenRevisions(t *testing.T) {
+	repository := createRepository(t)
+	manager := Manager{}
+	before, err := manager.ResolveRevision(context.Background(), repository, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repository, ".github", "workflows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, ".github", "workflows", "ci.yml"), []byte("name: CI\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "README.md"), []byte("updated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repository, "git", "add", "--all")
+	run(t, repository, "git", "commit", "-qm", "update files")
+	after, err := manager.ResolveRevision(context.Background(), repository, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := manager.ChangedPaths(context.Background(), repository, before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".github/workflows/ci.yml", "README.md"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("ChangedPaths() = %#v, want %#v", paths, want)
+	}
+}
+
+func TestChangedPathsReportsBothSidesOfRename(t *testing.T) {
+	repository := createRepository(t)
+	manager := Manager{}
+	if err := os.MkdirAll(filepath.Join(repository, ".github"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, ".github", "policy.yml"), []byte("protected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repository, "git", "add", "--all")
+	run(t, repository, "git", "commit", "-qm", "add protected file")
+	before, err := manager.ResolveRevision(context.Background(), repository, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, repository, "git", "mv", ".github/policy.yml", "policy.yml")
+	run(t, repository, "git", "commit", "-qm", "move protected file")
+	after, err := manager.ResolveRevision(context.Background(), repository, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := manager.ChangedPaths(context.Background(), repository, before, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".github/policy.yml", "policy.yml"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("ChangedPaths() = %#v, want %#v", paths, want)
 	}
 }
 
@@ -113,6 +242,40 @@ func TestCommitAllSnapshotsDetachedRepair(t *testing.T) {
 	}
 	if sourceHead != checkout.Revision {
 		t.Fatalf("source branch moved from %s to %s", checkout.Revision, sourceHead)
+	}
+}
+
+func TestPreserveRepairRevisionCreatesStableLocalBranch(t *testing.T) {
+	repository := createRepository(t)
+	manager := Manager{Root: filepath.Join(t.TempDir(), "worktrees")}
+	checkout, err := manager.Prepare(context.Background(), repository, "repair-preserved", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Remove(context.Background(), checkout)
+	if err := os.WriteFile(filepath.Join(checkout.Path, "repair.txt"), []byte("fixed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := manager.CommitAll(context.Background(), checkout, "fix: preserve repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := manager.PreserveRepairRevision(context.Background(), repository, "run-123", repaired.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch != "releaseplane/repairs/run-123" {
+		t.Fatalf("branch = %q", branch)
+	}
+	resolved, err := manager.ResolveRevision(context.Background(), repository, branch)
+	if err != nil || resolved != repaired.Revision {
+		t.Fatalf("preserved revision = %q, %v; want %q", resolved, err, repaired.Revision)
+	}
+	if again, err := manager.PreserveRepairRevision(context.Background(), repository, "run-123", repaired.Revision); err != nil || again != branch {
+		t.Fatalf("idempotent preserve = %q, %v", again, err)
+	}
+	if _, err := manager.PreserveRepairRevision(context.Background(), repository, "run-123", checkout.Revision); err == nil {
+		t.Fatal("expected existing repair branch mismatch to fail closed")
 	}
 }
 

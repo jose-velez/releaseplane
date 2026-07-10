@@ -15,11 +15,11 @@ struct APIClientTests {
         )
       case "/v1/projects":
         return .json(
-          #"{"projects":[{"id":"portal","name":"Portal","path":"/work/portal","defaultBranch":"main","forge":"github","approved":true,"manifestDigest":"abcdef1234567890","createdAt":"2026-07-09T14:00:00Z","updatedAt":"2026-07-09T14:30:00Z"}]}"#
+          #"{"projects":[{"id":"portal","name":"Portal","path":"/work/portal","defaultBranch":"main","environments":["staging","production"],"forge":"github","approved":true,"manifestDigest":"abcdef1234567890","createdAt":"2026-07-09T14:00:00Z","updatedAt":"2026-07-09T14:30:00Z"}]}"#
         )
       case "/v1/runs":
         return .json(
-          #"{"runs":[{"id":"run-1","projectId":"portal","intent":"validate","status":"running","branch":"feature/menu","environment":"local","createdAt":"2026-07-09T14:45:00.123Z","startedAt":"2026-07-09T14:45:01Z","steps":[{"id":"tests","name":"Tests","status":"running"}]}]}"#
+          #"{"runs":[{"id":"run-1","projectId":"portal","intent":"validate","status":"testing","branch":"feature/menu","environment":"local","repairBranch":"releaseplane/repairs/run-1","createdAt":"2026-07-09T14:45:00.123Z","startedAt":"2026-07-09T14:45:01Z","steps":[{"id":"review","name":"Codex review","status":"succeeded","review":{"summary":"Clean after repair.","findings":[]},"reviews":[{"summary":"One issue found.","findings":[{"severity":"high","title":"Race condition","body":"The shared map needs a lock.","file":"internal/cache.go","line":42,"confidence":0.98,"blocking":true}]},{"summary":"Clean after repair.","findings":[]}]},{"id":"tests","name":"Tests","status":"interrupted","exitCode":130,"error":"test process interrupted","output":"suite A passed\nsuite B interrupted"}]}]}"#
         )
       default:
         return .json(#"{"error":"not found"}"#, statusCode: 404)
@@ -36,10 +36,55 @@ struct APIClientTests {
     #expect(snapshot.0.version == "0.1.0")
     #expect(snapshot.1.count == 1)
     #expect(snapshot.1.first?.defaultBranch == "main")
+    #expect(snapshot.1.first?.environments == ["staging", "production"])
     #expect(snapshot.1.first?.approved == true)
     #expect(snapshot.2.first?.intent == .validate)
-    #expect(snapshot.2.first?.status == .running)
-    #expect(snapshot.2.first?.steps.first?.status.rawValue == "running")
+    #expect(snapshot.2.first?.status.rawValue == "testing")
+    #expect(snapshot.2.first?.status.isActive == true)
+    #expect(snapshot.2.first?.steps.first?.status.rawValue == "succeeded")
+    let review = snapshot.2.first?.steps.first?.review
+    #expect(review?.summary == "Clean after repair.")
+    #expect(snapshot.2.first?.steps.first?.reviewHistory.count == 2)
+    #expect(snapshot.2.first?.steps.first?.reviewHistory.first?.blockingCount == 1)
+    #expect(snapshot.2.first?.steps.first?.reviewHistory.first?.findings.first?.file == "internal/cache.go")
+    #expect(snapshot.2.first?.repairBranch == "releaseplane/repairs/run-1")
+    #expect(snapshot.2.first?.steps.last?.status.isFailure == true)
+    #expect(snapshot.2.first?.steps.last?.error == "test process interrupted")
+    #expect(snapshot.2.first?.steps.last?.output == "suite A passed\nsuite B interrupted")
+  }
+
+  @Test("Decodes run lineage and deployment receipts")
+  func decodesReleaseEvidence() async throws {
+    let transport = RecordingTransport { _ in
+      .json(
+        #"{"runs":[{"id":"run-proof","projectId":"portal","intent":"ship","status":"succeeded","branch":"feature/release","environment":"production","createdAt":"2026-07-09T14:45:00Z","finishedAt":"2026-07-09T14:50:00Z","steps":[],"baseSha":"base-123","headSha":"head-456","testedTreeSha":"tree-789","artifactDigest":"source-tree:tree-789","mergeSha":"merge-012","deploymentReceipts":[{"id":"deployment-1","runId":"run-proof","environment":"production","adapter":"command","status":"succeeded","baseSha":"base-123","headSha":"head-456","testedTreeSha":"tree-789","artifactDigest":"source-tree:tree-789","mergeSha":"merge-012","deployedSha":"deploy-345","verified":true,"payload":{"source":"local-control-plane","attemptId":"attempt-1"},"createdAt":"2026-07-09T14:49:00Z","verifiedAt":"2026-07-09T14:50:00Z"}]}]}"#
+      )
+    }
+    let client = makeClient(transport: transport)
+
+    let runs = try await client.runs()
+
+    let run = try #require(runs.first)
+    #expect(run.baseSha == "base-123")
+    #expect(run.headSha == "head-456")
+    #expect(run.testedTreeSha == "tree-789")
+    #expect(run.artifactDigest == "source-tree:tree-789")
+    #expect(run.mergeSha == "merge-012")
+
+    let receipt = try #require(run.deploymentReceipts.first)
+    #expect(receipt.id == "deployment-1")
+    #expect(receipt.runId == run.id)
+    #expect(receipt.adapter == "command")
+    #expect(receipt.status == .succeeded)
+    #expect(receipt.deployedSha == "deploy-345")
+    #expect(receipt.verified)
+    #expect(
+      receipt.payload
+        == .object([
+          "attemptId": .string("attempt-1"),
+          "source": .string("local-control-plane"),
+        ]))
+    #expect(receipt.verifiedAt != nil)
   }
 
   @Test("POST run sends the documented camel-case request and bearer token")
@@ -217,6 +262,7 @@ struct APIClientTests {
 
     #expect(project.id == "new-project")
     #expect(project.approved)
+    #expect(project.environments.isEmpty)
 
     let requests = await transport.recordedRequests()
     let request = try #require(requests.first)
@@ -239,7 +285,7 @@ struct APIClientTests {
   func listsApprovals() async throws {
     let transport = RecordingTransport { _ in
       .json(
-        #"{"approvals":[{"id":"approval-1","runId":"run-7","stepId":"deploy","environment":"production","status":"pending","requestedAt":"2026-07-09T15:00:00Z","payload":{"target":"web","checks":["tests","review"],"force":false,"attempt":2}}]}"#
+        #"{"approvals":[{"id":"approval-1","runId":"run-7","stepId":"deploy","environment":"production","status":"pending","requestedAt":"2026-07-09T15:00:00Z","payload":{"target":"web","pullRequestUrl":"https://github.com/example/repo/pull/7","checks":["tests","review"],"force":false,"attempt":2}}]}"#
       )
     }
     let client = makeClient(transport: transport)
@@ -255,6 +301,7 @@ struct APIClientTests {
     #expect(approval.payload["checks"] == .array([.string("tests"), .string("review")]))
     #expect(approval.payload["force"] == .bool(false))
     #expect(approval.payload["attempt"] == .number(2))
+    #expect(approval.payloadString("pullRequestUrl") == "https://github.com/example/repo/pull/7")
 
     let requests = await transport.recordedRequests()
     let request = try #require(requests.first)

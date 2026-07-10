@@ -343,6 +343,31 @@ func (s *Store) ListRuns(ctx context.Context, projectID ...string) ([]Run, error
 	return runs, nil
 }
 
+// ListQueuedRuns returns durable work awaiting execution in FIFO order. The ID
+// tie-breaker keeps startup recovery deterministic when timestamps match.
+func (s *Store) ListQueuedRuns(ctx context.Context) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT "+runColumns+" FROM runs WHERE status = ? ORDER BY created_at, id",
+		string(RunStatusQueued))
+	if err != nil {
+		return nil, fmt.Errorf("list queued runs: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]Run, 0)
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan queued run: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list queued runs: %w", err)
+	}
+	return runs, nil
+}
+
 func scanRun(row rowScanner) (Run, error) {
 	var run Run
 	var status, payload, createdAt, updatedAt string

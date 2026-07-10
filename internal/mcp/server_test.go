@@ -42,11 +42,26 @@ func TestInitializeListAndProposeShip(t *testing.T) {
 	if !strings.Contains(lines[0], ProtocolVersion) || !strings.Contains(lines[1], "propose_ship") {
 		t.Fatalf("unexpected responses: %s", output.String())
 	}
+	if strings.Contains(lines[1], "cancel_run") {
+		t.Fatalf("MCP exposed local cancellation authority: %s", lines[1])
+	}
 	if backend.method != "POST" || backend.path != "/v1/runs" || backend.body["forceApproval"] != true {
 		t.Fatalf("backend call method=%s path=%s body=%v", backend.method, backend.path, backend.body)
 	}
 	if !strings.Contains(lines[2], "run_123") {
 		t.Fatalf("tool result missing run: %s", lines[2])
+	}
+}
+
+func TestCancelRunIsNotAnMCPTool(t *testing.T) {
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cancel_run","arguments":{"runId":"run_123"}}}` + "\n"
+	backend := &fakeBackend{}
+	var output bytes.Buffer
+	if err := (Server{Backend: backend, Input: strings.NewReader(input), Output: &output}).Serve(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "unknown tool cancel_run") || backend.path != "" {
+		t.Fatalf("unexpected cancellation response/backend call: %s, path=%q", output.String(), backend.path)
 	}
 }
 

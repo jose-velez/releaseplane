@@ -10,6 +10,8 @@
   <string>ReleasePlane</string>
   <key>CFBundleIdentifier</key>
   <string>dev.releaseplane.app</string>
+  <key>CFBundleIconFile</key>
+  <string>ReleasePlane.icns</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -28,4 +30,3 @@
   <string>Copyright 2026 ReleasePlane contributors</string>
 </dict>
 </plist>
-

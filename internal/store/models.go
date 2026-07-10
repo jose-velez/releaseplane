@@ -197,14 +197,15 @@ type ApprovalResolution struct {
 type DeploymentStatus string
 
 const (
-	DeploymentStatusStarted   DeploymentStatus = "started"
-	DeploymentStatusSucceeded DeploymentStatus = "succeeded"
-	DeploymentStatusFailed    DeploymentStatus = "failed"
+	DeploymentStatusStarted     DeploymentStatus = "started"
+	DeploymentStatusSucceeded   DeploymentStatus = "succeeded"
+	DeploymentStatusFailed      DeploymentStatus = "failed"
+	DeploymentStatusInterrupted DeploymentStatus = "interrupted"
 )
 
 func validDeploymentStatus(s DeploymentStatus) bool {
 	switch s {
-	case DeploymentStatusStarted, DeploymentStatusSucceeded, DeploymentStatusFailed:
+	case DeploymentStatusStarted, DeploymentStatusSucceeded, DeploymentStatusFailed, DeploymentStatusInterrupted:
 		return true
 	default:
 		return false

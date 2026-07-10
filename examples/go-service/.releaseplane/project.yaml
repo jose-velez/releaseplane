@@ -1,0 +1,21 @@
+version: 1
+project:
+  id: go-service
+  name: Go Service
+  defaultBranch: main
+  forge: github
+pipeline:
+  review:
+    provider: codex
+    maxRepairIterations: 2
+  checks:
+    - id: test
+      run: go test -race ./...
+      timeoutSeconds: 900
+    - id: vet
+      run: go vet ./...
+      needs: [test]
+policy:
+  autonomy: validate
+  resourceWeight: 1
+  requireCleanTree: true

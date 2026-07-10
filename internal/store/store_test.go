@@ -105,8 +105,8 @@ func TestProjectCRUDMigrationAndPersistence(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, "SELECT MAX(version) FROM schema_migrations").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
-		t.Fatalf("schema version = %d, want 1", version)
+	if version != 2 {
+		t.Fatalf("schema version = %d, want 2", version)
 	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("second Migrate() error = %v", err)
@@ -492,6 +492,114 @@ func TestCrashReconciliationInterruptsOnlyActiveRuns(t *testing.T) {
 	count, err = store.ReconcileAfterCrash(ctx, "second restart")
 	if err != nil || count != 0 {
 		t.Fatalf("idempotent ReconcileAfterCrash() = %d, %v", count, err)
+	}
+}
+
+func TestListQueuedRunsReturnsOldestFirst(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	createTestProject(t, store, "alpha")
+
+	items := []Run{
+		{ID: "newer", ProjectID: "alpha", Status: RunStatusQueued, CreatedAt: testNow.Add(time.Minute)},
+		{ID: "older-b", ProjectID: "alpha", Status: RunStatusQueued, CreatedAt: testNow.Add(-time.Minute)},
+		{ID: "older-a", ProjectID: "alpha", Status: RunStatusQueued, CreatedAt: testNow.Add(-time.Minute)},
+		{ID: "active", ProjectID: "alpha", Status: RunStatusTesting, CreatedAt: testNow.Add(-time.Hour)},
+	}
+	for _, run := range items {
+		if _, err := store.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued, err := store.ListQueuedRuns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"older-a", "older-b", "newer"}
+	if len(queued) != len(want) {
+		t.Fatalf("ListQueuedRuns() = %#v", queued)
+	}
+	for index, run := range queued {
+		if run.ID != want[index] {
+			t.Errorf("ListQueuedRuns()[%d].ID = %q, want %q", index, run.ID, want[index])
+		}
+	}
+}
+
+func TestCrashReconciliationAppendsInterruptedReceiptForOpenDeploymentAttempt(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	createTestProject(t, store, "alpha")
+	lineage := Run{
+		ID: "deploy-crash", ProjectID: "alpha", Status: RunStatusDeploying,
+		BaseSHA: "base", HeadSHA: "head", TestedTreeSHA: "tree",
+		ArtifactDigest: "source-tree:tree", MergeSHA: "merge",
+	}
+	if _, err := store.CreateRun(ctx, lineage,
+		Step{ID: "deploy:production", Name: "Deploy", Status: StepStatusRunning, Required: true}); err != nil {
+		t.Fatal(err)
+	}
+	createReceipt := func(receipt DeploymentReceipt) {
+		t.Helper()
+		if _, err := store.CreateDeploymentReceipt(ctx, receipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	createReceipt(DeploymentReceipt{
+		ID: "open-started", RunID: lineage.ID, Environment: "production", Adapter: "ssh-systemd",
+		Status: DeploymentStatusStarted, Payload: json.RawMessage(`{"attemptId":"attempt-open"}`),
+	})
+	createReceipt(DeploymentReceipt{
+		ID: "closed-started", RunID: lineage.ID, Environment: "production", Adapter: "ssh-systemd",
+		Status: DeploymentStatusStarted, Payload: json.RawMessage(`{"attemptId":"attempt-closed"}`),
+	})
+	createReceipt(DeploymentReceipt{
+		ID: "closed-failed", RunID: lineage.ID, Environment: "production", Adapter: "ssh-systemd",
+		Status: DeploymentStatusFailed, Payload: json.RawMessage(`{"attemptId":"attempt-closed","reason":"remote failure"}`),
+	})
+
+	count, err := store.ReconcileAfterCrash(ctx, "daemon restarted during deployment")
+	if err != nil || count != 1 {
+		t.Fatalf("ReconcileAfterCrash() = %d, %v", count, err)
+	}
+	receipts, err := store.ListDeploymentReceipts(ctx, lineage.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(receipts) != 4 {
+		t.Fatalf("receipts = %#v, want one append-only recovery", receipts)
+	}
+	recovery, err := store.GetDeploymentReceipt(ctx, "open-started_recovery_interrupted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovery.Status != DeploymentStatusInterrupted || recovery.Verified || recovery.VerifiedAt != nil {
+		t.Fatalf("recovery status = %#v", recovery)
+	}
+	if recovery.BaseSHA != lineage.BaseSHA || recovery.HeadSHA != lineage.HeadSHA ||
+		recovery.TestedTreeSHA != lineage.TestedTreeSHA || recovery.ArtifactDigest != lineage.ArtifactDigest ||
+		recovery.MergeSHA != lineage.MergeSHA {
+		t.Fatalf("recovery lineage = %#v, want %#v", recovery, lineage)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(recovery.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["attemptId"] != "attempt-open" || payload["reason"] != "daemon restarted during deployment" ||
+		payload["startedReceiptId"] != "open-started" || payload["source"] != "releaseplane/recovery" {
+		t.Fatalf("recovery payload = %#v", payload)
+	}
+	original, err := store.GetDeploymentReceipt(ctx, "open-started")
+	if err != nil || original.Status != DeploymentStatusStarted {
+		t.Fatalf("original receipt was mutated: %#v, %v", original, err)
+	}
+	count, err = store.ReconcileAfterCrash(ctx, "second restart")
+	if err != nil || count != 0 {
+		t.Fatalf("second ReconcileAfterCrash() = %d, %v", count, err)
+	}
+	receipts, err = store.ListDeploymentReceipts(ctx, lineage.ID)
+	if err != nil || len(receipts) != 4 {
+		t.Fatalf("second receipt list = %#v, %v", receipts, err)
 	}
 }
 

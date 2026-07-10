@@ -12,6 +12,7 @@ import (
 
 type Paths struct {
 	DataDir      string
+	DaemonLock   string
 	Database     string
 	Token        string
 	Worktrees    string
@@ -43,6 +44,7 @@ func ResolvePaths(dataDir string) (Paths, error) {
 	}
 	return Paths{
 		DataDir:      absolute,
+		DaemonLock:   filepath.Join(absolute, "daemon.lock"),
 		Database:     filepath.Join(absolute, "releaseplane.db"),
 		Token:        filepath.Join(absolute, "api-token"),
 		Worktrees:    filepath.Join(absolute, "worktrees"),

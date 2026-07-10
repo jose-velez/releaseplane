@@ -1,8 +1,10 @@
 # ReleasePlane for macOS
 
-The first ReleasePlane client is a native SwiftUI menu-bar app. It is a thin client: the local daemon owns project approval, policy, execution, and release state. The app can register a project with a native folder picker, launch Review/Validate/Ship runs, and resolve pending release approvals without opening a terminal.
+The first ReleasePlane client is a native SwiftUI menu-bar app. It is a thin client: the local daemon owns project approval, policy, execution, and release state. The app can register a project with a native folder picker, launch Review/Validate/Ship runs, and resolve pending release approvals without opening a terminal. Completed dashboard runs show compact provenance and production proof, including the tested tree, artifact digest, deployed SHA, target environment, and actual verification result.
 
-Content Mode replaces project names, paths, branches, and environments with stable presentation-safe aliases in the UI. It never changes values sent to the daemon.
+Review and Validate use the repository's current checkout. Ship also uses the current checkout and selects no environment when none are configured, automatically uses a project's sole environment, or shows a target menu when multiple environments are available. The dashboard displays concise error and output excerpts for failed or interrupted steps.
+
+Content Mode replaces project names, paths, branches, environments, and step names with stable presentation-safe aliases, and hides raw diagnostics, review details, pull-request URLs, and commit evidence in the UI. It never changes values sent to the daemon and is not an API/log/export sanitizer; review recordings before publishing them.
 
 ## Run
 
@@ -44,3 +46,5 @@ swift test
 ```
 
 Tests use an injected HTTP transport and do not require a running daemon.
+
+The source build is ad-hoc signed for local testing. Public binary distribution additionally requires an Apple Developer ID signature and notarization.

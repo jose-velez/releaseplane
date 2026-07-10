@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -27,14 +30,17 @@ const (
 )
 
 type Step struct {
-	ID               string
-	Name             string
-	Command          string
-	Needs            []string
-	WorkingDirectory string
-	Environment      map[string]string
-	Timeout          time.Duration
-	Required         bool
+	ID                 string
+	Name               string
+	Command            string
+	Needs              []string
+	WorkingDirectory   string
+	Environment        map[string]string
+	SensitiveValues    []string
+	InheritEnvironment []string
+	Sandbox            SandboxPolicy
+	Timeout            time.Duration
+	Required           bool
 }
 
 type StepResult struct {
@@ -74,9 +80,73 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 	if shell == "" {
 		shell = "/bin/zsh"
 	}
-	cmd := exec.Command(shell, "-lc", step.Command)
-	cmd.Dir = step.WorkingDirectory
-	cmd.Env = inheritedEnvironment(e.InheritEnvironment, step.Environment)
+	inherit := step.InheritEnvironment
+	if inherit == nil {
+		inherit = e.InheritEnvironment
+	}
+	// Capture authority-bearing paths before applying the step environment.
+	// Manifest values are command input; they must never influence the sandbox
+	// profile, even when a caller bypasses config validation.
+	trustedEnvironment := inheritedEnvironment(inherit, nil)
+	temporaryRoot := ""
+	temporaryHome := ""
+	if step.Sandbox.Enabled {
+		var rootErr error
+		temporaryRoot, rootErr = os.MkdirTemp("", "releaseplane-sandbox-")
+		if rootErr != nil {
+			return finishStep(result, StepFailed, fmt.Errorf("create sandbox root: %w", rootErr), -1, "")
+		}
+		defer os.RemoveAll(temporaryRoot)
+		for _, directory := range []string{"home", "tmp", "cache", "config", "data", "state", "run"} {
+			if err := os.Mkdir(filepath.Join(temporaryRoot, directory), 0o700); err != nil {
+				return finishStep(result, StepFailed, fmt.Errorf("create sandbox %s: %w", directory, err), -1, "")
+			}
+		}
+		temporaryHome = filepath.Join(temporaryRoot, "home")
+	} else if !contains(inherit, "HOME") {
+		var homeErr error
+		temporaryHome, homeErr = os.MkdirTemp("", "releaseplane-home-")
+		if homeErr != nil {
+			return finishStep(result, StepFailed, fmt.Errorf("create isolated home: %w", homeErr), -1, "")
+		}
+		defer os.RemoveAll(temporaryHome)
+	}
+	environment := inheritedEnvironment(inherit, step.Environment)
+	sandbox := step.Sandbox
+	if step.Sandbox.Enabled {
+		environment = isolateSandboxEnvironment(environment, trustedEnvironment, temporaryRoot)
+		sandbox.ReadOnlyPaths = append([]string{}, sandbox.ReadOnlyPaths...)
+		sandbox.WritablePaths = append(append([]string{}, sandbox.WritablePaths...), temporaryRoot)
+	} else if temporaryHome != "" {
+		environment = append(environment, "HOME="+temporaryHome)
+	}
+	workingDirectory := step.WorkingDirectory
+	if workingDirectory == "" {
+		var directoryErr error
+		workingDirectory, directoryErr = os.Getwd()
+		if directoryErr != nil {
+			return finishStep(result, StepFailed, fmt.Errorf("resolve working directory: %w", directoryErr), -1, "")
+		}
+	}
+	workingDirectory, err := filepath.Abs(workingDirectory)
+	if err != nil {
+		return finishStep(result, StepFailed, fmt.Errorf("resolve working directory: %w", err), -1, "")
+	}
+	executable, arguments, err := shellInvocation(shellInvocationRequest{
+		GOOS:               runtime.GOOS,
+		Shell:              shell,
+		Command:            step.Command,
+		WorkingDirectory:   workingDirectory,
+		Environment:        environment,
+		TrustedEnvironment: trustedEnvironment,
+		Sandbox:            sandbox,
+	}, exec.LookPath)
+	if err != nil {
+		return finishStep(result, StepFailed, err, -1, "")
+	}
+	cmd := exec.Command(executable, arguments...)
+	cmd.Dir = workingDirectory
+	cmd.Env = environment
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	limit := e.MaxOutputBytes
@@ -84,11 +154,7 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 		limit = 1 << 20
 	}
 	buffer := &limitedBuffer{limit: limit}
-	writers := []io.Writer{buffer}
-	if output != nil {
-		writers = append(writers, output)
-	}
-	writer := &lockedWriter{writer: io.MultiWriter(writers...)}
+	writer := &lockedWriter{writer: buffer}
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 
@@ -110,25 +176,70 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 		}
 	}(cmd.Process.Pid)
 
-	err := cmd.Wait()
+	err = cmd.Wait()
 	close(done)
 	exitCode := cmd.ProcessState.ExitCode()
+	captured := redactOutput(buffer.String(), step.SensitiveValues)
+	if output != nil && captured != "" {
+		_, _ = output.Write([]byte(captured))
+	}
 	if runCtx.Err() != nil {
 		status := StepCancelled
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			status = StepFailed
 		}
-		return finishStep(result, status, runCtx.Err(), exitCode, buffer.String())
+		return finishStep(result, status, runCtx.Err(), exitCode, captured)
 	}
 	if err != nil {
-		return finishStep(result, StepFailed, err, exitCode, buffer.String())
+		return finishStep(result, StepFailed, err, exitCode, captured)
 	}
-	return finishStep(result, StepSucceeded, nil, exitCode, buffer.String())
+	return finishStep(result, StepSucceeded, nil, exitCode, captured)
+}
+
+func redactOutput(value string, secrets []string) string {
+	unique := make(map[string]struct{}, len(secrets))
+	for _, secret := range secrets {
+		if secret != "" {
+			unique[secret] = struct{}{}
+		}
+	}
+	if len(unique) == 0 {
+		return value
+	}
+	ordered := make([]string, 0, len(unique))
+	for secret := range unique {
+		ordered = append(ordered, secret)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if len(ordered[i]) == len(ordered[j]) {
+			return ordered[i] < ordered[j]
+		}
+		return len(ordered[i]) > len(ordered[j])
+	})
+	var redacted strings.Builder
+	redacted.Grow(len(value))
+	for offset := 0; offset < len(value); {
+		matched := ""
+		for _, secret := range ordered {
+			if strings.HasPrefix(value[offset:], secret) {
+				matched = secret
+				break
+			}
+		}
+		if matched != "" {
+			redacted.WriteString("[REDACTED]")
+			offset += len(matched)
+			continue
+		}
+		redacted.WriteByte(value[offset])
+		offset++
+	}
+	return redacted.String()
 }
 
 func inheritedEnvironment(names []string, overrides map[string]string) []string {
 	if names == nil {
-		names = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME", "SSH_AUTH_SOCK", "DOCKER_HOST", "COLIMA_HOME", "GOCACHE", "GOMODCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE"}
+		names = []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME", "GOCACHE", "GOMODCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE"}
 	}
 	values := make(map[string]string, len(names))
 	for _, name := range names {
@@ -147,6 +258,86 @@ func inheritedEnvironment(names []string, overrides map[string]string) []string 
 	environment := make([]string, 0, len(keys))
 	for _, key := range keys {
 		environment = append(environment, key+"="+values[key])
+	}
+	return environment
+}
+
+func contains(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func setEnvironment(environment []string, name, value string) []string {
+	prefix := name + "="
+	for index, entry := range environment {
+		if strings.HasPrefix(entry, prefix) {
+			environment[index] = prefix + value
+			return environment
+		}
+	}
+	return append(environment, prefix+value)
+}
+
+func unsetEnvironment(environment []string, name string) []string {
+	prefix := name + "="
+	result := environment[:0]
+	for _, entry := range environment {
+		if !strings.HasPrefix(entry, prefix) {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
+// isolateSandboxEnvironment pins every path that tools commonly interpret as
+// a home, cache, configuration, runtime, or toolchain location. Writable paths
+// are private to this step. Read-only toolchain locations come only from the
+// daemon's inherited environment and are separately used to build the profile.
+func isolateSandboxEnvironment(environment, trusted []string, root string) []string {
+	private := map[string]string{
+		"HOME":                         filepath.Join(root, "home"),
+		"TMPDIR":                       filepath.Join(root, "tmp"),
+		"TMP":                          filepath.Join(root, "tmp"),
+		"TEMP":                         filepath.Join(root, "tmp"),
+		"XDG_CACHE_HOME":               filepath.Join(root, "cache", "xdg"),
+		"XDG_CONFIG_HOME":              filepath.Join(root, "config"),
+		"XDG_DATA_HOME":                filepath.Join(root, "data"),
+		"XDG_STATE_HOME":               filepath.Join(root, "state"),
+		"XDG_RUNTIME_DIR":              filepath.Join(root, "run"),
+		"GOCACHE":                      filepath.Join(root, "cache", "go-build"),
+		"GOMODCACHE":                   filepath.Join(root, "cache", "go-mod"),
+		"GOPATH":                       filepath.Join(root, "cache", "go-path"),
+		"GOENV":                        filepath.Join(root, "config", "go", "env"),
+		"CLANG_MODULE_CACHE_PATH":      filepath.Join(root, "cache", "clang"),
+		"SWIFTPM_MODULECACHE_OVERRIDE": filepath.Join(root, "cache", "swiftpm"),
+		"NPM_CONFIG_CACHE":             filepath.Join(root, "cache", "npm"),
+		"NPM_CONFIG_USERCONFIG":        filepath.Join(root, "config", "npmrc"),
+		"YARN_CACHE_FOLDER":            filepath.Join(root, "cache", "yarn"),
+		"PNPM_HOME":                    filepath.Join(root, "home", "pnpm"),
+		"CARGO_HOME":                   filepath.Join(root, "home", "cargo"),
+		"GRADLE_USER_HOME":             filepath.Join(root, "home", "gradle"),
+		"PIP_CACHE_DIR":                filepath.Join(root, "cache", "pip"),
+		"PIP_CONFIG_FILE":              filepath.Join(root, "config", "pip.conf"),
+		"BUNDLE_PATH":                  filepath.Join(root, "cache", "bundle"),
+		"GEM_HOME":                     filepath.Join(root, "home", "gems"),
+	}
+	for name, value := range private {
+		environment = setEnvironment(environment, name, value)
+	}
+
+	trustedValues := environmentMap(trusted)
+	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME"} {
+		environment = unsetEnvironment(environment, name)
+		if value := trustedValues[name]; value != "" {
+			environment = setEnvironment(environment, name, value)
+		}
+	}
+	if trustedValues["PATH"] == "" {
+		environment = setEnvironment(environment, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
 	}
 	return environment
 }

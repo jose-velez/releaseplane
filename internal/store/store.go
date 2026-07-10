@@ -186,6 +186,38 @@ var migrations = []migration{
 			`CREATE INDEX deployment_receipts_run_created_idx ON deployment_receipts(run_id, created_at, id)`,
 		},
 	},
+	{
+		version: 2,
+		statements: []string{
+			`ALTER TABLE deployment_receipts RENAME TO deployment_receipts_v1`,
+			`CREATE TABLE deployment_receipts (
+				id TEXT PRIMARY KEY,
+				run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+				environment TEXT NOT NULL,
+				adapter TEXT NOT NULL,
+				status TEXT NOT NULL CHECK (status IN ('started', 'succeeded', 'failed', 'interrupted')),
+				base_sha TEXT NOT NULL DEFAULT '',
+				head_sha TEXT NOT NULL DEFAULT '',
+				tested_tree_sha TEXT NOT NULL DEFAULT '',
+				artifact_digest TEXT NOT NULL DEFAULT '',
+				merge_sha TEXT NOT NULL DEFAULT '',
+				deployed_sha TEXT NOT NULL DEFAULT '',
+				verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+				payload TEXT NOT NULL,
+				created_at TEXT NOT NULL,
+				verified_at TEXT
+			)`,
+			`INSERT INTO deployment_receipts (
+				id, run_id, environment, adapter, status, base_sha, head_sha, tested_tree_sha,
+				artifact_digest, merge_sha, deployed_sha, verified, payload, created_at, verified_at
+			) SELECT
+				id, run_id, environment, adapter, status, base_sha, head_sha, tested_tree_sha,
+				artifact_digest, merge_sha, deployed_sha, verified, payload, created_at, verified_at
+			FROM deployment_receipts_v1`,
+			`DROP TABLE deployment_receipts_v1`,
+			`CREATE INDEX deployment_receipts_run_created_idx ON deployment_receipts(run_id, created_at, id)`,
+		},
+	},
 }
 
 // Migrate applies pending schema migrations transactionally. It is safe to call

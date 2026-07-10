@@ -47,7 +47,8 @@
       "properties": {
         "autonomy": { "enum": ["observe", "validate", "prepare", "ship", "autopilot"], "default": "ship" },
         "resourceWeight": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
-        "requireCleanTree": { "type": "boolean", "default": true }
+        "requireCleanTree": { "type": "boolean", "default": true },
+        "allowPrivilegedContainers": { "type": "boolean", "default": false }
       }
     }
   },
@@ -64,6 +65,28 @@
         "runtime": { "enum": ["host", "docker", "compose"], "default": "host" },
         "image": { "type": "string" },
         "composeService": { "type": "string" },
+        "network": { "type": "boolean", "default": false },
+        "proof": { "enum": ["revision", "readiness", "smoke"] },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              { "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              { "not": { "pattern": "^(RELEASEPLANE_|PATH$|HOME$|TMPDIR$|TMP$|TEMP$|TEMPDIR$|XDG_(CACHE|CONFIG|DATA|STATE)_HOME$|XDG_RUNTIME_DIR$|GOCACHE$|GOMODCACHE$|GOPATH$|GOROOT$|GOENV$|GOTOOLDIR$|CLANG_MODULE_CACHE_PATH$|SWIFTPM_MODULECACHE_OVERRIDE$|NPM_CONFIG_(CACHE|USERCONFIG)$|YARN_CACHE_FOLDER$|PNPM_HOME$|NODE_PATH$|CARGO_HOME$|RUSTUP_HOME$|GRADLE_USER_HOME$|JAVA_HOME$|SDKROOT$|DEVELOPER_DIR$|PIP_CACHE_DIR$|PIP_CONFIG_FILE$|PYTHONPATH$|VIRTUAL_ENV$|BUNDLE_PATH$|GEM_HOME$|DOCKER_CONFIG$|DOCKER_HOST$|COLIMA_HOME$|SSH_AUTH_SOCK$|GIT_CONFIG_GLOBAL$|GIT_CONFIG_SYSTEM$|GIT_DIR$|GIT_WORK_TREE$|GIT_OBJECT_DIRECTORY$|GIT_ALTERNATE_OBJECT_DIRECTORIES$)" } }
+            ]
+          },
+          "additionalProperties": { "type": "string" }
+        },
+        "secrets": {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              { "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              { "not": { "pattern": "^(RELEASEPLANE_|PATH$|HOME$|TMPDIR$|TMP$|TEMP$|TEMPDIR$|XDG_(CACHE|CONFIG|DATA|STATE)_HOME$|XDG_RUNTIME_DIR$|GOCACHE$|GOMODCACHE$|GOPATH$|GOROOT$|GOENV$|GOTOOLDIR$|CLANG_MODULE_CACHE_PATH$|SWIFTPM_MODULECACHE_OVERRIDE$|NPM_CONFIG_(CACHE|USERCONFIG)$|YARN_CACHE_FOLDER$|PNPM_HOME$|NODE_PATH$|CARGO_HOME$|RUSTUP_HOME$|GRADLE_USER_HOME$|JAVA_HOME$|SDKROOT$|DEVELOPER_DIR$|PIP_CACHE_DIR$|PIP_CONFIG_FILE$|PYTHONPATH$|VIRTUAL_ENV$|BUNDLE_PATH$|GEM_HOME$|DOCKER_CONFIG$|DOCKER_HOST$|COLIMA_HOME$|SSH_AUTH_SOCK$|GIT_CONFIG_GLOBAL$|GIT_CONFIG_SYSTEM$|GIT_DIR$|GIT_WORK_TREE$|GIT_OBJECT_DIRECTORY$|GIT_ALTERNATE_OBJECT_DIRECTORIES$)" } }
+            ]
+          },
+          "additionalProperties": { "type": "string", "pattern": "^(keychain|env)://[A-Za-z0-9][A-Za-z0-9_.-]*$" }
+        },
         "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 1800 },
         "required": { "type": "boolean", "default": true }
       }
@@ -71,13 +94,25 @@
     "deployment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["adapter"],
+      "required": ["adapter", "verify"],
       "properties": {
-        "adapter": { "enum": ["command", "ssh-systemd", "cloudflare-wrangler", "webhook"] },
+        "adapter": { "enum": ["command", "ssh-systemd", "cloudflare-wrangler", "webhook", "digitalocean-app"] },
         "run": { "type": "string" },
-        "url": { "type": "string" },
-        "verify": { "type": "array", "items": { "$ref": "#/$defs/step" } },
-        "approval": { "enum": ["never", "always", "policy"], "default": "policy" }
+        "url": { "type": "string", "pattern": "^https://" },
+        "appId": { "type": "string", "pattern": "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$" },
+        "forceRebuild": { "type": "boolean", "default": false },
+        "verify": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+        "approval": { "enum": ["never", "always", "policy"], "default": "policy" },
+        "secrets": {
+          "type": "object",
+          "propertyNames": {
+            "allOf": [
+              { "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              { "not": { "pattern": "^(RELEASEPLANE_|PATH$|HOME$|TMPDIR$|TMP$|TEMP$|TEMPDIR$|XDG_(CACHE|CONFIG|DATA|STATE)_HOME$|XDG_RUNTIME_DIR$|GOCACHE$|GOMODCACHE$|GOPATH$|GOROOT$|GOENV$|GOTOOLDIR$|CLANG_MODULE_CACHE_PATH$|SWIFTPM_MODULECACHE_OVERRIDE$|NPM_CONFIG_(CACHE|USERCONFIG)$|YARN_CACHE_FOLDER$|PNPM_HOME$|NODE_PATH$|CARGO_HOME$|RUSTUP_HOME$|GRADLE_USER_HOME$|JAVA_HOME$|SDKROOT$|DEVELOPER_DIR$|PIP_CACHE_DIR$|PIP_CONFIG_FILE$|PYTHONPATH$|VIRTUAL_ENV$|BUNDLE_PATH$|GEM_HOME$|DOCKER_CONFIG$|DOCKER_HOST$|COLIMA_HOME$|SSH_AUTH_SOCK$|GIT_CONFIG_GLOBAL$|GIT_CONFIG_SYSTEM$|GIT_DIR$|GIT_WORK_TREE$|GIT_OBJECT_DIRECTORY$|GIT_ALTERNATE_OBJECT_DIRECTORIES$)" } }
+            ]
+          },
+          "additionalProperties": { "type": "string", "pattern": "^(keychain|env)://[A-Za-z0-9][A-Za-z0-9_.-]*$" }
+        }
       }
     }
   }

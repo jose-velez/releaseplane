@@ -7,7 +7,7 @@ enum ProjectPicker {
   static func chooseDirectory() -> String? {
     let panel = NSOpenPanel()
     panel.title = "Add a ReleasePlane Project"
-    panel.message = "Choose a project directory containing a releaseplane.yaml manifest."
+    panel.message = "Choose a project directory containing .releaseplane/project.yaml."
     panel.prompt = "Add Project"
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
@@ -56,40 +56,94 @@ struct RunActionButtons: View {
 
   var body: some View {
     HStack(spacing: compact ? 4 : 8) {
-      ForEach(RunIntent.allCases) { intent in
-        Button {
-          Task {
-            await model.startRun(
-              projectID: project.id,
-              intent: intent,
-              branch: project.defaultBranch,
-              environment: intent == .ship ? "production" : nil
-            )
-          }
-        } label: {
-          if model.isStarting(projectID: project.id, intent: intent) {
-            ProgressView()
-              .controlSize(.small)
-              .frame(minWidth: compact ? 20 : 64)
-          } else if compact {
-            Image(systemName: intent.symbolName)
-              .frame(width: 20, height: 18)
-          } else {
-            Label(intent.displayName, systemImage: intent.symbolName)
-          }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .tint(intent == .ship ? Color.blue : Color.accentColor)
-        .help(helpText(for: intent))
-        .disabled(isDisabled(intent))
+      actionButton(for: .review)
+      actionButton(for: .validate)
+
+      switch project.shipTargetSelection {
+      case .choose(let environments):
+        shipTargetMenu(environments: environments)
+      case .automatic, .fixed:
+        actionButton(for: .ship)
       }
     }
   }
 
+  private func actionButton(
+    for intent: RunIntent,
+    selectedEnvironment: String? = nil
+  ) -> some View {
+    Button {
+      start(intent, selectedEnvironment: selectedEnvironment)
+    } label: {
+      actionLabel(for: intent)
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.small)
+    .tint(intent == .ship ? Color.blue : Color.accentColor)
+    .help(helpText(for: intent))
+    .disabled(isDisabled(intent))
+  }
+
+  private func shipTargetMenu(environments: [String]) -> some View {
+    Menu {
+      ForEach(Array(environments.enumerated()), id: \.offset) { _, environment in
+        Button {
+          start(.ship, selectedEnvironment: environment)
+        } label: {
+          Text(
+            presentation.environmentName(
+              environment,
+              projects: model.projects,
+              runs: model.runs
+            )
+          )
+        }
+      }
+    } label: {
+      actionLabel(for: .ship)
+    }
+    .menuStyle(.borderlessButton)
+    .controlSize(.small)
+    .tint(.blue)
+    .help("Choose a deployment target for \(displayProjectName)")
+    .disabled(isDisabled(.ship))
+  }
+
+  @ViewBuilder
+  private func actionLabel(for intent: RunIntent) -> some View {
+    if model.isStarting(projectID: project.id, intent: intent) {
+      ProgressView()
+        .controlSize(.small)
+        .frame(minWidth: compact ? 20 : 64)
+    } else if compact {
+      Image(systemName: intent.symbolName)
+        .frame(width: 20, height: 18)
+    } else {
+      Label(intent.displayName, systemImage: intent.symbolName)
+    }
+  }
+
+  private func start(_ intent: RunIntent, selectedEnvironment: String? = nil) {
+    let selection = project.actionSelection(
+      for: intent,
+      selectedEnvironment: selectedEnvironment
+    )
+    Task {
+      await model.startRun(
+        projectID: project.id,
+        intent: intent,
+        branch: selection.branch,
+        environment: selection.environment
+      )
+    }
+  }
+
   private func helpText(for intent: RunIntent) -> String {
-    let projectName = presentation.projectName(for: project, projects: model.projects)
-    return "Start a \(intent.displayName.lowercased()) run for \(projectName)"
+    "Start a \(intent.displayName.lowercased()) run for \(displayProjectName)"
+  }
+
+  private var displayProjectName: String {
+    presentation.projectName(for: project, projects: model.projects)
   }
 
   private func isDisabled(_ intent: RunIntent) -> Bool {

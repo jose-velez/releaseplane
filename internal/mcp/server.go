@@ -142,7 +142,7 @@ func (s Server) handle(ctx context.Context, request request) (any, *rpcError) {
 	case "initialize":
 		version := s.Version
 		if version == "" {
-			version = "0.1.0-dev"
+			version = "0.1.0-beta.1"
 		}
 		return map[string]any{
 			"protocolVersion": ProtocolVersion,
@@ -199,13 +199,6 @@ func (s Server) callTool(ctx context.Context, params json.RawMessage) (any, *rpc
 			"forceApproval": call.Name == "propose_ship",
 		}
 		method, path = http.MethodPost, "/v1/runs"
-	case "cancel_run":
-		runID, err := requiredString(call.Arguments, "runId")
-		if err != nil {
-			return toolError(err), nil
-		}
-		method, path = http.MethodPost, "/v1/runs/"+runID+"/cancel"
-		body = map[string]any{}
 	default:
 		return nil, &rpcError{Code: -32602, Message: "unknown tool " + call.Name}
 	}
@@ -262,6 +255,5 @@ func tools() []map[string]any {
 		{"name": "start_review", "title": "Start agent review", "description": "Start a bounded review and repair workflow without testing or deployment.", "inputSchema": projectInput},
 		{"name": "start_validation", "title": "Start validation", "description": "Review, repair, and run required checks on an isolated merge candidate.", "inputSchema": projectInput},
 		{"name": "propose_ship", "title": "Propose shipping", "description": "Start the complete governed release workflow. Agent-originated requests always require local deployment approval.", "inputSchema": projectInput},
-		{"name": "cancel_run", "title": "Cancel release run", "description": "Request cancellation of a queued or active run.", "inputSchema": runInput},
 	}
 }

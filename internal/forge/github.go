@@ -8,6 +8,9 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/releaseplane/releaseplane/internal/gitguard"
 )
 
 type CommandRunner interface {
@@ -91,18 +94,28 @@ func (g GitHub) EnsurePullRequest(ctx context.Context, repository, base, branch,
 	if err := g.validateBranch(ctx, repository, branch); err != nil {
 		return PullRequest{}, err
 	}
-	pullRequest, err := g.viewPullRequest(ctx, repository, branch)
-	if err == nil {
-		if pullRequest.BaseRefName != base {
-			return PullRequest{}, fmt.Errorf("existing PR targets %q, expected %q", pullRequest.BaseRefName, base)
-		}
-		return pullRequest, nil
-	}
 	if title == "" {
 		title = "Release " + branch
 	}
 	if body == "" {
 		body = "Prepared and validated locally by ReleasePlane."
+	}
+	pullRequest, err := g.viewPullRequest(ctx, repository, branch)
+	if err == nil {
+		if pullRequest.State != "OPEN" {
+			return PullRequest{}, fmt.Errorf("existing PR #%d is %s, expected OPEN", pullRequest.Number, pullRequest.State)
+		}
+		if pullRequest.BaseRefName != base {
+			return PullRequest{}, fmt.Errorf("existing PR targets %q, expected %q", pullRequest.BaseRefName, base)
+		}
+		if _, updateErr := g.run(ctx, repository, g.gh(), "pr", "edit", strconv.Itoa(pullRequest.Number), "--title", title, "--body", body); updateErr != nil {
+			return PullRequest{}, fmt.Errorf("update pull request #%d: %w", pullRequest.Number, updateErr)
+		}
+		pullRequest, err = g.viewPullRequest(ctx, repository, strconv.Itoa(pullRequest.Number))
+		if err != nil {
+			return PullRequest{}, fmt.Errorf("read updated pull request: %w", err)
+		}
+		return pullRequest, nil
 	}
 	if _, createErr := g.run(ctx, repository, g.gh(), "pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body); createErr != nil {
 		return PullRequest{}, fmt.Errorf("create pull request: %w (initial lookup: %v)", createErr, err)
@@ -134,48 +147,27 @@ func (g GitHub) PublishStatus(ctx context.Context, repository, sha, state, descr
 	return nil
 }
 
-func (g GitHub) Merge(ctx context.Context, repository string, number int, expectedHead string) (string, error) {
+// Merge asks GitHub to merge through its native pull-request path. It never
+// passes --admin, so branch protection, required reviews/checks, and merge
+// queues remain authoritative. The preflight pins the PR identity immediately
+// before submission, while --match-head-commit prevents a changed head from
+// being merged.
+func (g GitHub) Merge(ctx context.Context, repository string, number int, expectedBaseBranch, expectedBase, expectedHead string) (string, error) {
 	if number < 1 {
 		return "", errors.New("pull request number is required")
 	}
-	if expectedHead == "" {
-		return "", errors.New("expected pull request head is required")
-	}
-	if _, err := g.run(ctx, repository, g.gh(), "pr", "merge", strconv.Itoa(number), "--merge", "--match-head-commit", expectedHead); err != nil {
-		return "", fmt.Errorf("merge pull request #%d: %w", number, err)
-	}
-	output, err := g.run(ctx, repository, g.gh(), "pr", "view", strconv.Itoa(number), "--json", "state,mergeCommit")
-	if err != nil {
-		return "", fmt.Errorf("read merged pull request: %w", err)
-	}
-	var result struct {
-		State       string `json:"state"`
-		MergeCommit struct {
-			OID string `json:"oid"`
-		} `json:"mergeCommit"`
-	}
-	if err := json.Unmarshal(output, &result); err != nil {
-		return "", fmt.Errorf("decode merged pull request: %w", err)
-	}
-	if result.State != "MERGED" || result.MergeCommit.OID == "" {
-		return "", fmt.Errorf("pull request #%d did not report a merge commit", number)
-	}
-	return result.MergeCommit.OID, nil
-}
-
-// MergeExact atomically advances the remote base ref to the already-tested
-// synthetic merge commit. The force-with-lease is an equality precondition,
-// not an overwrite fallback: if base or head changed, no merge occurs.
-func (g GitHub) MergeExact(ctx context.Context, repository string, number int, baseBranch, expectedBase, expectedHead, candidateCommit string) (string, error) {
-	if number < 1 || expectedBase == "" || expectedHead == "" || candidateCommit == "" {
-		return "", errors.New("pull request, base, head, and candidate commit are required")
-	}
-	if err := g.validateBranch(ctx, repository, baseBranch); err != nil {
-		return "", err
+	if expectedBaseBranch == "" || expectedBase == "" || expectedHead == "" {
+		return "", errors.New("expected pull request base branch, base commit, and head commit are required")
 	}
 	pullRequest, err := g.viewPullRequest(ctx, repository, strconv.Itoa(number))
 	if err != nil {
-		return "", fmt.Errorf("read pull request before exact merge: %w", err)
+		return "", fmt.Errorf("read pull request before native merge: %w", err)
+	}
+	if pullRequest.State != "OPEN" {
+		return "", fmt.Errorf("pull request #%d is %s, expected OPEN", number, pullRequest.State)
+	}
+	if pullRequest.BaseRefName != expectedBaseBranch {
+		return "", fmt.Errorf("pull request base branch changed from %s to %s", expectedBaseBranch, pullRequest.BaseRefName)
 	}
 	if pullRequest.HeadRefOID != expectedHead {
 		return "", fmt.Errorf("pull request head moved from %s to %s", expectedHead, pullRequest.HeadRefOID)
@@ -183,20 +175,35 @@ func (g GitHub) MergeExact(ctx context.Context, repository string, number int, b
 	if pullRequest.BaseRefOID != "" && pullRequest.BaseRefOID != expectedBase {
 		return "", fmt.Errorf("pull request base moved from %s to %s", expectedBase, pullRequest.BaseRefOID)
 	}
-	lease := "--force-with-lease=refs/heads/" + baseBranch + ":" + expectedBase
-	refspec := candidateCommit + ":refs/heads/" + baseBranch
-	if _, err := g.run(ctx, repository, g.git(), "push", lease, "origin", refspec); err != nil {
-		return "", fmt.Errorf("atomic exact-tree merge was rejected; the base moved or branch policy disallows governed direct updates: %w", err)
+	if _, err := g.run(ctx, repository, g.gh(), "pr", "merge", strconv.Itoa(number), "--merge", "--match-head-commit", expectedHead); err != nil {
+		return "", fmt.Errorf("merge pull request #%d: %w", number, err)
 	}
-	output, err := g.run(ctx, repository, g.git(), "ls-remote", "--exit-code", "origin", "refs/heads/"+baseBranch)
-	if err != nil {
-		return "", fmt.Errorf("verify remote base after merge: %w", err)
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		result, err := g.viewPullRequest(ctx, repository, strconv.Itoa(number))
+		if err != nil {
+			return "", fmt.Errorf("read merged pull request: %w", err)
+		}
+		if result.HeadRefOID != expectedHead {
+			return "", fmt.Errorf("pull request head moved from %s to %s while waiting for GitHub", expectedHead, result.HeadRefOID)
+		}
+		switch result.State {
+		case "MERGED":
+			if result.MergeCommit.OID == "" {
+				return "", fmt.Errorf("pull request #%d did not report a merge commit", number)
+			}
+			return result.MergeCommit.OID, nil
+		case "CLOSED":
+			return "", fmt.Errorf("pull request #%d was closed without merging", number)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	fields := strings.Fields(string(output))
-	if len(fields) == 0 || fields[0] != candidateCommit {
-		return "", fmt.Errorf("remote base does not point to tested candidate %s", candidateCommit)
-	}
-	return candidateCommit, nil
 }
 
 func (g GitHub) FetchAndVerifyTree(ctx context.Context, repository, baseBranch, mergeSHA, expectedTree string) error {
@@ -206,7 +213,14 @@ func (g GitHub) FetchAndVerifyTree(ctx context.Context, repository, baseBranch, 
 	if _, err := g.run(ctx, repository, g.git(), "fetch", "--no-tags", "origin", "+refs/heads/"+baseBranch+":refs/remotes/origin/"+baseBranch); err != nil {
 		return fmt.Errorf("fetch merged branch: %w", err)
 	}
-	output, err := g.run(ctx, repository, g.git(), "rev-parse", mergeSHA+"^{tree}")
+	output, err := g.run(ctx, repository, g.git(), "rev-parse", "refs/remotes/origin/"+baseBranch+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("resolve merged base branch: %w", err)
+	}
+	if actualTip := strings.TrimSpace(string(output)); actualTip != mergeSHA {
+		return fmt.Errorf("merged base tip %s does not match GitHub merge commit %s", actualTip, mergeSHA)
+	}
+	output, err = g.run(ctx, repository, g.git(), "rev-parse", mergeSHA+"^{tree}")
 	if err != nil {
 		return fmt.Errorf("resolve merge tree: %w", err)
 	}
@@ -271,6 +285,9 @@ func (g GitHub) run(ctx context.Context, directory, executable string, arguments
 	runner := g.Runner
 	if runner == nil {
 		runner = ExecRunner{}
+	}
+	if executable == g.git() {
+		arguments = gitguard.Arguments(arguments...)
 	}
 	return runner.Run(ctx, directory, executable, arguments...)
 }

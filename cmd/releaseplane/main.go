@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/releaseplane/releaseplane/internal/agent"
 	"github.com/releaseplane/releaseplane/internal/api"
 	"github.com/releaseplane/releaseplane/internal/control"
 	"github.com/releaseplane/releaseplane/internal/engine"
@@ -28,7 +29,10 @@ import (
 	"github.com/releaseplane/releaseplane/internal/worktree"
 )
 
-const version = "0.1.0-dev"
+const (
+	version                  = "0.1.0-beta.1"
+	defaultSchedulerCapacity = 8
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -128,7 +132,7 @@ func runDaemon(arguments []string) error {
 	flags := flag.NewFlagSet("daemon", flag.ContinueOnError)
 	dataDir := flags.String("data-dir", "", "state directory (default ~/.releaseplane)")
 	listen := flags.String("listen", "127.0.0.1:7443", "loopback API address")
-	capacity := flags.Int("capacity", 2, "weighted concurrent execution capacity")
+	capacity := flags.Int("capacity", defaultSchedulerCapacity, "weighted concurrent execution capacity")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
@@ -139,9 +143,16 @@ func runDaemon(arguments []string) error {
 	if err != nil {
 		return err
 	}
+	installationLock, err := local.AcquireDataDirLock(paths.DataDir)
+	if err != nil {
+		return err
+	}
+	defer installationLock.Close()
 	if err := paths.Ensure(); err != nil {
 		return err
 	}
+	daemonContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	token, err := paths.EnsureToken()
 	if err != nil {
 		return err
@@ -151,14 +162,25 @@ func runDaemon(arguments []string) error {
 		return err
 	}
 	defer database.Close()
-	interrupted, err := database.ReconcileAfterCrash(context.Background(), "daemon restarted before the prior run reached a terminal state")
+	interrupted, err := database.ReconcileAfterCrash(daemonContext, "daemon restarted before the prior run reached a terminal state")
 	if err != nil {
 		return err
 	}
 	if interrupted > 0 {
 		fmt.Fprintf(os.Stderr, "reconciled %d interrupted run(s)\n", interrupted)
 	}
-	controller := control.NewService(database, engine.NewScheduler(*capacity), worktree.Manager{Root: paths.Worktrees}, paths.RunArtifacts)
+	controller := control.NewServiceContext(daemonContext, database, engine.NewScheduler(*capacity), worktree.Manager{Root: paths.Worktrees}, paths.RunArtifacts)
+	// This defer is intentionally registered after database.Close: workers are
+	// always cancelled and joined before SQLite is closed, including startup or
+	// listener failures.
+	defer func() { _ = controller.Shutdown(context.Background()) }()
+	resumed, err := controller.ResumeQueuedRuns(daemonContext)
+	if err != nil {
+		return err
+	}
+	if resumed > 0 {
+		fmt.Fprintf(os.Stderr, "resumed %d queued run(s)\n", resumed)
+	}
 	apiServer := (&api.Server{Store: database, Control: controller, Token: token, Version: version}).Handler()
 	server := &http.Server{
 		Addr:              *listen,
@@ -173,13 +195,13 @@ func runDaemon(arguments []string) error {
 		fmt.Printf("ReleasePlane %s listening on http://%s\n", version, *listen)
 		serverErrors <- server.ListenAndServe()
 	}()
-	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	select {
-	case <-shutdownContext.Done():
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(ctx)
+	case <-daemonContext.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		serverErr := server.Shutdown(shutdownCtx)
+		workerErr := controller.Shutdown(shutdownCtx)
+		cancel()
+		return errors.Join(serverErr, workerErr)
 	case err := <-serverErrors:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -257,6 +279,7 @@ func runWatch(arguments []string) error {
 
 func watch(client *apiClient, runID string) error {
 	last := ""
+	seenReviews := make(map[string]struct{})
 	for {
 		var run api.RunDTO
 		if err := client.doJSON(context.Background(), http.MethodGet, "/v1/runs/"+runID, nil, &run); err != nil {
@@ -266,6 +289,7 @@ func watch(client *apiClient, runID string) error {
 			fmt.Printf("%s %s\n", time.Now().Format("15:04:05"), run.Status)
 			last = run.Status
 		}
+		printNewReviewReports(run, seenReviews)
 		switch run.Status {
 		case "succeeded":
 			return nil
@@ -276,6 +300,42 @@ func watch(client *apiClient, runID string) error {
 			return fmt.Errorf("run ended %s", run.Status)
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+func printNewReviewReports(run api.RunDTO, seen map[string]struct{}) {
+	for _, step := range run.Steps {
+		reports := step.Reviews
+		if len(reports) == 0 && step.Review != nil {
+			reports = []agent.ReviewReport{*step.Review}
+		}
+		if len(reports) == 0 {
+			continue
+		}
+		fingerprintData, _ := json.Marshal(reports)
+		fingerprint := step.ID + ":" + string(fingerprintData)
+		if _, exists := seen[fingerprint]; exists {
+			continue
+		}
+		seen[fingerprint] = struct{}{}
+		for index, report := range reports {
+			fmt.Printf("Codex review %d/%d: %s\n", index+1, len(reports), report.Summary)
+			for _, finding := range report.Findings {
+				location := ""
+				if finding.File != "" {
+					location = finding.File
+					if finding.Line > 0 {
+						location += ":" + strconv.Itoa(finding.Line)
+					}
+					location += " "
+				}
+				blocking := ""
+				if finding.Blocking {
+					blocking = " blocking"
+				}
+				fmt.Printf("  [%s%s] %s%s — %s\n", finding.Severity, blocking, location, finding.Title, finding.Body)
+			}
+		}
 	}
 }
 
@@ -447,7 +507,7 @@ func printUsage() {
 	fmt.Print(`ReleasePlane - local agentic release control plane
 
 Usage:
-  releaseplane daemon [--listen 127.0.0.1:7443] [--capacity 2]
+  releaseplane daemon [--listen 127.0.0.1:7443] [--capacity 8]
   releaseplane init [--from-github-actions] [--force] [PATH]
   releaseplane project add PATH
   releaseplane run review|validate|ship --project ID [--wait]

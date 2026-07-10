@@ -12,15 +12,16 @@ import (
 )
 
 const (
-	defaultBranch             = "main"
-	defaultRepairIterations   = 3
-	defaultRuntime            = RuntimeHost
-	defaultTimeoutSeconds     = 1800
-	defaultStepRequired       = true
-	defaultDeploymentApproval = ApprovalPolicy
-	defaultAutonomy           = AutonomyShip
-	defaultResourceWeight     = 1
-	defaultRequireCleanTree   = true
+	defaultBranch                    = "main"
+	defaultRepairIterations          = 3
+	defaultRuntime                   = RuntimeHost
+	defaultTimeoutSeconds            = 1800
+	defaultStepRequired              = true
+	defaultDeploymentApproval        = ApprovalPolicy
+	defaultAutonomy                  = AutonomyShip
+	defaultResourceWeight            = 1
+	defaultRequireCleanTree          = true
+	defaultAllowPrivilegedContainers = false
 )
 
 // ManifestPath returns the conventional project manifest path for root.
@@ -101,38 +102,47 @@ type rawReview struct {
 }
 
 type rawStep struct {
-	ID             string   `yaml:"id"`
-	Name           string   `yaml:"name"`
-	Run            string   `yaml:"run"`
-	Needs          []string `yaml:"needs"`
-	Runtime        *Runtime `yaml:"runtime"`
-	Image          string   `yaml:"image"`
-	ComposeService string   `yaml:"composeService"`
-	TimeoutSeconds *int     `yaml:"timeoutSeconds"`
-	Required       *bool    `yaml:"required"`
+	ID             string            `yaml:"id"`
+	Name           string            `yaml:"name"`
+	Run            string            `yaml:"run"`
+	Needs          []string          `yaml:"needs"`
+	Runtime        *Runtime          `yaml:"runtime"`
+	Image          string            `yaml:"image"`
+	ComposeService string            `yaml:"composeService"`
+	Env            map[string]string `yaml:"env"`
+	Secrets        map[string]string `yaml:"secrets"`
+	Network        *bool             `yaml:"network"`
+	Proof          *Proof            `yaml:"proof"`
+	TimeoutSeconds *int              `yaml:"timeoutSeconds"`
+	Required       *bool             `yaml:"required"`
 }
 
 type rawDeployment struct {
-	Adapter  DeploymentAdapter `yaml:"adapter"`
-	Run      string            `yaml:"run"`
-	URL      string            `yaml:"url"`
-	Verify   []rawStep         `yaml:"verify"`
-	Approval *Approval         `yaml:"approval"`
+	Adapter      DeploymentAdapter `yaml:"adapter"`
+	Run          string            `yaml:"run"`
+	URL          string            `yaml:"url"`
+	Verify       []rawStep         `yaml:"verify"`
+	Approval     *Approval         `yaml:"approval"`
+	Secrets      map[string]string `yaml:"secrets"`
+	AppID        string            `yaml:"appId"`
+	ForceRebuild bool              `yaml:"forceRebuild"`
 }
 
 type rawPolicy struct {
-	Autonomy         *Autonomy `yaml:"autonomy"`
-	ResourceWeight   *int      `yaml:"resourceWeight"`
-	RequireCleanTree *bool     `yaml:"requireCleanTree"`
+	Autonomy                  *Autonomy `yaml:"autonomy"`
+	ResourceWeight            *int      `yaml:"resourceWeight"`
+	RequireCleanTree          *bool     `yaml:"requireCleanTree"`
+	AllowPrivilegedContainers *bool     `yaml:"allowPrivilegedContainers"`
 }
 
 func normalize(raw rawManifest) *Manifest {
 	manifest := &Manifest{
 		Version: raw.Version,
 		Policy: Policy{
-			Autonomy:         defaultAutonomy,
-			ResourceWeight:   defaultResourceWeight,
-			RequireCleanTree: defaultRequireCleanTree,
+			Autonomy:                  defaultAutonomy,
+			ResourceWeight:            defaultResourceWeight,
+			RequireCleanTree:          defaultRequireCleanTree,
+			AllowPrivilegedContainers: defaultAllowPrivilegedContainers,
 		},
 	}
 
@@ -178,10 +188,13 @@ func normalize(raw rawManifest) *Manifest {
 		manifest.Deployments = make(map[string]Deployment, len(raw.Deployments))
 		for name, source := range raw.Deployments {
 			deployment := Deployment{
-				Adapter:  source.Adapter,
-				Run:      source.Run,
-				URL:      source.URL,
-				Approval: defaultDeploymentApproval,
+				Adapter:      source.Adapter,
+				Run:          source.Run,
+				URL:          source.URL,
+				Approval:     defaultDeploymentApproval,
+				Secrets:      cloneStringMap(source.Secrets),
+				AppID:        source.AppID,
+				ForceRebuild: source.ForceRebuild,
 			}
 			if source.Approval != nil {
 				deployment.Approval = *source.Approval
@@ -206,6 +219,9 @@ func normalize(raw rawManifest) *Manifest {
 		if raw.Policy.RequireCleanTree != nil {
 			manifest.Policy.RequireCleanTree = *raw.Policy.RequireCleanTree
 		}
+		if raw.Policy.AllowPrivilegedContainers != nil {
+			manifest.Policy.AllowPrivilegedContainers = *raw.Policy.AllowPrivilegedContainers
+		}
 	}
 
 	return manifest
@@ -220,11 +236,20 @@ func normalizeStep(raw rawStep) Step {
 		Runtime:        defaultRuntime,
 		Image:          raw.Image,
 		ComposeService: raw.ComposeService,
+		Env:            cloneStringMap(raw.Env),
+		Secrets:        cloneStringMap(raw.Secrets),
+		Proof:          ProofNone,
 		TimeoutSeconds: defaultTimeoutSeconds,
 		Required:       defaultStepRequired,
 	}
 	if raw.Runtime != nil {
 		step.Runtime = *raw.Runtime
+	}
+	if raw.Network != nil {
+		step.Network = *raw.Network
+	}
+	if raw.Proof != nil {
+		step.Proof = *raw.Proof
 	}
 	if raw.TimeoutSeconds != nil {
 		step.TimeoutSeconds = *raw.TimeoutSeconds
@@ -233,4 +258,15 @@ func normalizeStep(raw rawStep) Step {
 		step.Required = *raw.Required
 	}
 	return step
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if source == nil {
+		return nil
+	}
+	result := make(map[string]string, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
 }

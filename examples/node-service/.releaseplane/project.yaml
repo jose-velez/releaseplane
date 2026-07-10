@@ -1,0 +1,31 @@
+version: 1
+project:
+  id: node-service
+  name: Node Service
+  defaultBranch: main
+  forge: github
+pipeline:
+  review:
+    provider: codex
+    maxRepairIterations: 2
+  checks:
+    - id: install
+      name: Install locked dependencies
+      run: npm ci
+      network: true
+      env:
+        CI: "true"
+    - id: test
+      run: npm test
+      needs: [install]
+      env:
+        CI: "true"
+    - id: build
+      run: npm run build
+      needs: [test]
+      env:
+        CI: "true"
+policy:
+  autonomy: validate
+  resourceWeight: 1
+  requireCleanTree: true

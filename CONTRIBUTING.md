@@ -7,5 +7,4 @@ ReleasePlane accepts focused issues and pull requests. Before contributing:
 3. Preserve the trust boundary: agent output is untrusted input and cannot directly authorize merge or deployment.
 4. Run `make check` before opening a pull request.
 
-New integrations should implement a public adapter contract instead of adding provider-specific behavior to the workflow engine.
-
+New built-in integrations should preserve the existing adapter boundary instead of adding provider-specific behavior to the workflow engine. A public out-of-process plugin protocol is planned but is not part of v0.1.

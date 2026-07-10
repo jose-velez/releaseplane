@@ -11,7 +11,7 @@ struct MenuBarView: View {
     VStack(spacing: 0) {
       header
 
-      if model.hasLoaded, !model.isOnline {
+      if model.hasLoaded, model.lastError != nil {
         offlineCallout
           .padding(.horizontal, 14)
           .padding(.bottom, 10)
@@ -89,13 +89,16 @@ struct MenuBarView: View {
 
   private var offlineCallout: some View {
     HStack(alignment: .top, spacing: 9) {
-      Image(systemName: "bolt.slash.fill")
-        .foregroundStyle(.orange)
+      Image(systemName: model.isOnline ? "exclamationmark.triangle.fill" : "bolt.slash.fill")
+        .foregroundStyle(model.isOnline ? .red : .orange)
         .padding(.top, 1)
       VStack(alignment: .leading, spacing: 3) {
-        Text("Daemon unavailable")
+        Text(model.isOnline ? "Action did not complete" : "Daemon unavailable")
           .font(.subheadline.weight(.semibold))
-        Text(model.lastError ?? "Start the ReleasePlane daemon, then refresh.")
+        Text(
+          presentation.diagnosticText(model.lastError)
+            ?? "Start the ReleasePlane daemon, then refresh."
+        )
           .font(.caption)
           .foregroundStyle(.secondary)
           .lineLimit(3)
@@ -103,7 +106,7 @@ struct MenuBarView: View {
       Spacer(minLength: 0)
     }
     .padding(10)
-    .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    .background((model.isOnline ? Color.red : .orange).opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
   }
 
   @ViewBuilder
@@ -259,9 +262,14 @@ struct MenuBarView: View {
     let run = model.runs.first(where: { $0.id == approval.runId })
     let environment = approval.environment ?? run?.environment
     let environmentName = environment.map {
-      presentation.environmentName($0, runs: model.runs)
+      presentation.environmentName(
+        $0,
+        projects: model.projects,
+        runs: model.runs
+      )
     }
-    return [approval.stepId, environmentName]
+    let pullRequest = approval.payloadString("pullRequestUrl") == nil ? nil : "PR ready"
+    return [presentation.approvalStepName(approval.stepId), environmentName, pullRequest]
       .compactMap { $0 }
       .joined(separator: " · ")
   }

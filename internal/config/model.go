@@ -46,16 +46,32 @@ const (
 )
 
 type Step struct {
-	ID             string   `json:"id" yaml:"id"`
-	Name           string   `json:"name,omitempty" yaml:"name,omitempty"`
-	Run            string   `json:"run" yaml:"run"`
-	Needs          []string `json:"needs,omitempty" yaml:"needs,omitempty"`
-	Runtime        Runtime  `json:"runtime" yaml:"runtime"`
-	Image          string   `json:"image,omitempty" yaml:"image,omitempty"`
-	ComposeService string   `json:"composeService,omitempty" yaml:"composeService,omitempty"`
-	TimeoutSeconds int      `json:"timeoutSeconds" yaml:"timeoutSeconds"`
-	Required       bool     `json:"required" yaml:"required"`
+	ID             string            `json:"id" yaml:"id"`
+	Name           string            `json:"name,omitempty" yaml:"name,omitempty"`
+	Run            string            `json:"run" yaml:"run"`
+	Needs          []string          `json:"needs,omitempty" yaml:"needs,omitempty"`
+	Runtime        Runtime           `json:"runtime" yaml:"runtime"`
+	Image          string            `json:"image,omitempty" yaml:"image,omitempty"`
+	ComposeService string            `json:"composeService,omitempty" yaml:"composeService,omitempty"`
+	Env            map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Secrets        map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Network        bool              `json:"network" yaml:"network"`
+	Proof          Proof             `json:"proof,omitempty" yaml:"proof,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds" yaml:"timeoutSeconds"`
+	Required       bool              `json:"required" yaml:"required"`
 }
+
+// Proof declares what a deployment verification step proves. ReleasePlane
+// requires at least one revision proof before it can mark a deployment
+// verified; the command itself remains project-specific.
+type Proof string
+
+const (
+	ProofNone      Proof = ""
+	ProofRevision  Proof = "revision"
+	ProofReadiness Proof = "readiness"
+	ProofSmoke     Proof = "smoke"
+)
 
 type Runtime string
 
@@ -66,11 +82,14 @@ const (
 )
 
 type Deployment struct {
-	Adapter  DeploymentAdapter `json:"adapter" yaml:"adapter"`
-	Run      string            `json:"run,omitempty" yaml:"run,omitempty"`
-	URL      string            `json:"url,omitempty" yaml:"url,omitempty"`
-	Verify   []Step            `json:"verify,omitempty" yaml:"verify,omitempty"`
-	Approval Approval          `json:"approval" yaml:"approval"`
+	Adapter      DeploymentAdapter `json:"adapter" yaml:"adapter"`
+	Run          string            `json:"run,omitempty" yaml:"run,omitempty"`
+	URL          string            `json:"url,omitempty" yaml:"url,omitempty"`
+	Verify       []Step            `json:"verify,omitempty" yaml:"verify,omitempty"`
+	Approval     Approval          `json:"approval" yaml:"approval"`
+	Secrets      map[string]string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	AppID        string            `json:"appId,omitempty" yaml:"appId,omitempty"`
+	ForceRebuild bool              `json:"forceRebuild,omitempty" yaml:"forceRebuild,omitempty"`
 }
 
 type DeploymentAdapter string
@@ -80,6 +99,7 @@ const (
 	DeploymentAdapterSSHSystemd         DeploymentAdapter = "ssh-systemd"
 	DeploymentAdapterCloudflareWrangler DeploymentAdapter = "cloudflare-wrangler"
 	DeploymentAdapterWebhook            DeploymentAdapter = "webhook"
+	DeploymentAdapterDigitalOceanApp    DeploymentAdapter = "digitalocean-app"
 )
 
 type Approval string
@@ -91,9 +111,10 @@ const (
 )
 
 type Policy struct {
-	Autonomy         Autonomy `json:"autonomy" yaml:"autonomy"`
-	ResourceWeight   int      `json:"resourceWeight" yaml:"resourceWeight"`
-	RequireCleanTree bool     `json:"requireCleanTree" yaml:"requireCleanTree"`
+	Autonomy                  Autonomy `json:"autonomy" yaml:"autonomy"`
+	ResourceWeight            int      `json:"resourceWeight" yaml:"resourceWeight"`
+	RequireCleanTree          bool     `json:"requireCleanTree" yaml:"requireCleanTree"`
+	AllowPrivilegedContainers bool     `json:"allowPrivilegedContainers" yaml:"allowPrivilegedContainers"`
 }
 
 type Autonomy string

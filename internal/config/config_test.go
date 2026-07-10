@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -27,6 +28,9 @@ pipeline:
     - id: lint
       name: Lint
       run: npm run lint
+      env:
+        CI: "true"
+        NODE_OPTIONS: --enable-source-maps
       runtime: host
       timeoutSeconds: 60
       required: true
@@ -45,15 +49,19 @@ deployments:
     verify:
       - id: health
         run: curl -fsS https://example.test/health
+        network: true
+        proof: revision
       - id: smoke
         run: ./scripts/smoke.sh
         needs: [health]
         runtime: compose
         composeService: app
+        proof: smoke
 policy:
   autonomy: prepare
   resourceWeight: 4
   requireCleanTree: false
+  allowPrivilegedContainers: true
 `))
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
@@ -83,6 +91,9 @@ policy:
 		if got[1].Required {
 			t.Fatal("Checks[1].Required = true, want false")
 		}
+		if !reflect.DeepEqual(got[0].Env, map[string]string{"CI": "true", "NODE_OPTIONS": "--enable-source-maps"}) {
+			t.Fatalf("Checks[0].Env = %#v", got[0].Env)
+		}
 	}
 
 	production, ok := manifest.Deployments["production"]
@@ -95,8 +106,14 @@ policy:
 	if len(production.Verify) != 2 || production.Verify[1].Runtime != RuntimeCompose {
 		t.Fatalf("production.Verify = %#v", production.Verify)
 	}
+	if !production.Verify[0].Network || production.Verify[0].Proof != ProofRevision {
+		t.Fatalf("production.Verify[0] = %#v, want networked revision proof", production.Verify[0])
+	}
 	if manifest.Policy.Autonomy != AutonomyPrepare || manifest.Policy.ResourceWeight != 4 || manifest.Policy.RequireCleanTree {
 		t.Fatalf("Policy = %#v", manifest.Policy)
+	}
+	if !manifest.Policy.AllowPrivilegedContainers {
+		t.Fatal("Policy.AllowPrivilegedContainers = false, want true")
 	}
 }
 
@@ -118,6 +135,10 @@ deployments:
   production:
     adapter: command
     run: ./deploy
+    verify:
+      - id: revision
+        run: ./verify-revision
+        proof: revision
 `))
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
@@ -143,6 +164,9 @@ deployments:
 	}
 	if manifest.Policy.Autonomy != AutonomyShip || manifest.Policy.ResourceWeight != 1 || !manifest.Policy.RequireCleanTree {
 		t.Errorf("defaulted Policy = %#v", manifest.Policy)
+	}
+	if manifest.Policy.AllowPrivilegedContainers {
+		t.Error("defaulted Policy.AllowPrivilegedContainers = true, want false")
 	}
 }
 
@@ -292,6 +316,31 @@ pipeline:
 	}
 }
 
+func TestParseRejectsInvalidAndReservedStepEnvironmentNames(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project: {id: bad-step-env, name: Bad step env}
+pipeline:
+  checks:
+    - id: test
+      run: ./test
+      env:
+        lower_case: value
+        RELEASEPLANE_DEPLOY_SHA: forged
+`
+	_, err := Parse([]byte(input))
+	if err == nil {
+		t.Fatal("Parse() error = nil")
+	}
+	for _, want := range []string{`env["lower_case"]`, `env["RELEASEPLANE_DEPLOY_SHA"]`, "reserved for control-plane provenance"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error = %q, want %q", err, want)
+		}
+	}
+}
+
 func TestParseRejectsDuplicateStepsAndNeeds(t *testing.T) {
 	t.Parallel()
 
@@ -353,11 +402,132 @@ deployments:
       - id: health
         run: ./health
         needs: [smoke]
+        proof: revision
       - id: smoke
         run: ./smoke
         needs: [health]
 `
 	assertParseErrorContains(t, input, `deployments["production"].verify: dependency cycle detected`)
+}
+
+func TestParseRequiresDeploymentRevisionProof(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project: {id: proof-required, name: Proof required}
+pipeline: {checks: []}
+deployments:
+  empty:
+    adapter: command
+    run: ./deploy
+  smoke-only:
+    adapter: command
+    run: ./deploy
+    verify:
+      - id: smoke
+        run: ./smoke
+        proof: smoke
+`
+	_, err := Parse([]byte(input))
+	if err == nil {
+		t.Fatal("Parse() error = nil")
+	}
+	for _, want := range []string{`deployments["empty"].verify`, `deployments["smoke-only"].verify`, "proof: revision"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestParseRequiresEveryRevisionProofStep(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project: {id: optional-proof, name: Optional proof}
+pipeline: {checks: []}
+deployments:
+  production:
+    adapter: command
+    run: ./deploy
+    verify:
+      - id: revision
+        run: ./verify-revision
+        proof: revision
+        required: false
+      - id: readiness
+        run: ./verify-readiness
+        proof: readiness
+`
+	assertParseErrorContains(t, input, `deployments["production"].verify[0].required: a proof: revision step must be required`)
+}
+
+func TestParseRejectsPlaintextWebhookAndCheckSecrets(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project: {id: secure-boundaries, name: Secure boundaries}
+pipeline:
+  checks:
+    - id: test
+      run: ./test
+      secrets:
+        PROD_TOKEN: keychain://production-token
+deployments:
+  hook:
+    adapter: webhook
+    url: http://example.test/deploy
+    secrets:
+      RELEASEPLANE_DEPLOY_SHA: env://FORGED_SHA
+    verify:
+      - id: revision
+        run: ./verify
+        proof: revision
+`
+	_, err := Parse([]byte(input))
+	if err == nil {
+		t.Fatal("Parse() error = nil")
+	}
+	for _, want := range []string{"validation checks cannot receive deployment secrets", "must be an HTTPS URL", "reserved for control-plane provenance"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error = %q, want %q", err, want)
+		}
+	}
+}
+
+func TestParseGatesComposeAndAcceptsDigitalOceanApp(t *testing.T) {
+	t.Parallel()
+
+	input := `
+version: 1
+project: {id: do-app, name: DigitalOcean App}
+pipeline:
+  checks:
+    - id: integration
+      run: ./integration
+      runtime: compose
+      composeService: app
+deployments:
+  production:
+    adapter: digitalocean-app
+    appId: 12345678-1234-1234-1234-123456789abc
+    verify:
+      - id: revision
+        run: ./verify
+        proof: revision
+`
+	assertParseErrorContains(t, input, "allowPrivilegedContainers")
+
+	input += "policy:\n  allowPrivilegedContainers: true\n"
+	manifest, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if got := manifest.Deployments["production"]; got.Adapter != DeploymentAdapterDigitalOceanApp || got.AppID == "" {
+		t.Fatalf("production = %#v", got)
+	}
 }
 
 func TestParseRequiresAdapterSpecificDeploymentFields(t *testing.T) {
@@ -496,6 +666,25 @@ pipeline: {checks: []}
 	}
 }
 
+func TestRepositoryExampleManifestsStayValid(t *testing.T) {
+	_, currentFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repositoryRoot := filepath.Clean(filepath.Join(filepath.Dir(currentFile), "..", ".."))
+	for _, relative := range []string{
+		".releaseplane/project.yaml",
+		"examples/go-service/.releaseplane/project.yaml",
+		"examples/node-service/.releaseplane/project.yaml",
+	} {
+		t.Run(relative, func(t *testing.T) {
+			if _, err := LoadFile(filepath.Join(repositoryRoot, filepath.FromSlash(relative))); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestLoadFileWrapsPathInErrors(t *testing.T) {
 	t.Parallel()
 
@@ -516,6 +705,50 @@ func TestValidateNil(t *testing.T) {
 	var validationError *ValidationError
 	if !errors.As(err, &validationError) || !strings.Contains(err.Error(), "must not be nil") {
 		t.Fatalf("Validate(nil) error = %#v", err)
+	}
+}
+
+func TestRejectsAuthorityBearingEnvironmentNames(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "static path",
+			input: `
+version: 1
+project: {id: secure-project, name: Secure}
+pipeline:
+  checks:
+    - id: test
+      run: make test
+      env: {PATH: /attacker/bin}
+`,
+			want: `pipeline.checks[0].env["PATH"]`,
+		},
+		{
+			name: "secret home",
+			input: `
+version: 1
+project: {id: secure-project, name: Secure}
+pipeline: {checks: []}
+deployments:
+  production:
+    adapter: command
+    run: ./deploy
+    secrets: {HOME: env://MALICIOUS_HOME}
+    verify:
+      - id: revision
+        run: ./verify
+        proof: revision
+`,
+			want: `deployments["production"].secrets["HOME"]`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertParseErrorContains(t, test.input, test.want)
+		})
 	}
 }
 

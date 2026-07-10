@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/releaseplane/releaseplane/internal/agent"
 	"github.com/releaseplane/releaseplane/internal/control"
 	"github.com/releaseplane/releaseplane/internal/store"
 )
@@ -32,31 +33,44 @@ type ProjectDTO struct {
 	Forge          string    `json:"forge"`
 	Approved       bool      `json:"approved"`
 	ManifestDigest string    `json:"manifestDigest"`
+	Environments   []string  `json:"environments"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 type RunDTO struct {
-	ID          string     `json:"id"`
-	ProjectID   string     `json:"projectId"`
-	Intent      string     `json:"intent"`
-	Status      string     `json:"status"`
-	Branch      string     `json:"branch"`
-	Environment string     `json:"environment"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	StartedAt   *time.Time `json:"startedAt,omitempty"`
-	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
-	Error       string     `json:"error,omitempty"`
-	Steps       []StepDTO  `json:"steps"`
+	ID                 string                    `json:"id"`
+	ProjectID          string                    `json:"projectId"`
+	Intent             string                    `json:"intent"`
+	Status             string                    `json:"status"`
+	Branch             string                    `json:"branch"`
+	Environment        string                    `json:"environment"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	StartedAt          *time.Time                `json:"startedAt,omitempty"`
+	FinishedAt         *time.Time                `json:"finishedAt,omitempty"`
+	Error              string                    `json:"error,omitempty"`
+	Steps              []StepDTO                 `json:"steps"`
+	BaseSHA            string                    `json:"baseSha,omitempty"`
+	HeadSHA            string                    `json:"headSha,omitempty"`
+	TestedTreeSHA      string                    `json:"testedTreeSha,omitempty"`
+	ArtifactDigest     string                    `json:"artifactDigest,omitempty"`
+	MergeSHA           string                    `json:"mergeSha,omitempty"`
+	RepairBranch       string                    `json:"repairBranch,omitempty"`
+	DeploymentReceipts []store.DeploymentReceipt `json:"deploymentReceipts"`
 }
 
 type StepDTO struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Status     string     `json:"status"`
-	ExitCode   *int       `json:"exitCode,omitempty"`
-	StartedAt  *time.Time `json:"startedAt,omitempty"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Status       string               `json:"status"`
+	ExitCode     *int                 `json:"exitCode,omitempty"`
+	Error        string               `json:"error,omitempty"`
+	Output       string               `json:"output,omitempty"`
+	Review       *agent.ReviewReport  `json:"review,omitempty"`
+	Reviews      []agent.ReviewReport `json:"reviews,omitempty"`
+	RepairBranch string               `json:"repairBranch,omitempty"`
+	StartedAt    *time.Time           `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time           `json:"finishedAt,omitempty"`
 }
 
 func (s *Server) Handler() http.Handler {
@@ -254,7 +268,12 @@ func (s *Server) runDTO(ctx context.Context, run store.Run) (RunDTO, error) {
 	if err != nil {
 		return RunDTO{}, err
 	}
+	receipts, err := s.Store.ListDeploymentReceipts(ctx, run.ID)
+	if err != nil {
+		return RunDTO{}, err
+	}
 	stepDTOs := make([]StepDTO, 0, len(steps))
+	repairBranch := ""
 	for _, step := range steps {
 		var evidence control.StepEvidence
 		_ = json.Unmarshal(step.Payload, &evidence)
@@ -263,13 +282,28 @@ func (s *Server) runDTO(ctx context.Context, run store.Run) (RunDTO, error) {
 			value := evidence.ExitCode
 			exitCode = &value
 		}
-		stepDTOs = append(stepDTOs, StepDTO{ID: step.ID, Name: step.Name, Status: string(step.Status), ExitCode: exitCode, StartedAt: step.StartedAt, FinishedAt: step.FinishedAt})
+		output := evidence.Output
+		if len(output) > 4096 {
+			output = output[len(output)-4096:]
+		}
+		stepDTOs = append(stepDTOs, StepDTO{
+			ID: step.ID, Name: step.Name, Status: string(step.Status), ExitCode: exitCode,
+			Error: step.ErrorMessage, Output: output, Review: evidence.Report, Reviews: evidence.Reports,
+			RepairBranch: evidence.RepairBranch,
+			StartedAt:    step.StartedAt, FinishedAt: step.FinishedAt,
+		})
+		if evidence.RepairBranch != "" {
+			repairBranch = evidence.RepairBranch
+		}
 	}
 	return RunDTO{
 		ID: run.ID, ProjectID: run.ProjectID, Intent: metadata.Intent,
 		Status: apiRunStatus(run.Status), Branch: metadata.Branch, Environment: metadata.Environment,
 		CreatedAt: run.CreatedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
 		Error: run.ErrorMessage, Steps: stepDTOs,
+		BaseSHA: run.BaseSHA, HeadSHA: run.HeadSHA, TestedTreeSHA: run.TestedTreeSHA,
+		ArtifactDigest: run.ArtifactDigest, MergeSHA: run.MergeSHA, RepairBranch: repairBranch,
+		DeploymentReceipts: receipts,
 	}, nil
 }
 
@@ -280,17 +314,12 @@ func projectDTO(project store.Project) ProjectDTO {
 		ID: project.ID, Name: project.Name, Path: project.RepositoryPath,
 		DefaultBranch: project.DefaultBranch, Forge: project.Forge,
 		Approved: metadata.Approved, ManifestDigest: metadata.ManifestDigest,
-		CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt,
+		Environments: metadata.Environments,
+		CreatedAt:    project.CreatedAt, UpdatedAt: project.UpdatedAt,
 	}
 }
 
 func apiRunStatus(status store.RunStatus) string {
-	if status == store.RunStatusQueued {
-		return "queued"
-	}
-	if status.IsActive() {
-		return "running"
-	}
 	return string(status)
 }
 

@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,7 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+
+	"github.com/releaseplane/releaseplane/internal/gitguard"
 )
 
 var safeRunID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
@@ -93,7 +97,8 @@ func (m Manager) ReadFileAtRevision(ctx context.Context, repository, revision, p
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, m.git(), "-C", repository, "show", resolved+":"+cleanPath)
+	cmd := exec.CommandContext(ctx, m.git(), gitguard.InDirectory(repository, "show", resolved+":"+cleanPath)...)
+	cmd.Env = controlGitEnvironment(nil)
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("read %s at %s: %w", cleanPath, resolved, err)
@@ -185,6 +190,41 @@ func (m Manager) IsClean(ctx context.Context, repository string) (bool, error) {
 	return strings.TrimSpace(output) == "", nil
 }
 
+// ChangedPaths returns every repository-relative path whose committed content
+// differs between two revisions. Rename detection is disabled deliberately so
+// both the old and new path are reported; policy checks must not be bypassable
+// by moving a protected file.
+func (m Manager) ChangedPaths(ctx context.Context, repository, fromRevision, toRevision string) ([]string, error) {
+	from, err := m.ResolveRevision(ctx, repository, fromRevision)
+	if err != nil {
+		return nil, fmt.Errorf("resolve changed-path base: %w", err)
+	}
+	to, err := m.ResolveRevision(ctx, repository, toRevision)
+	if err != nil {
+		return nil, fmt.Errorf("resolve changed-path head: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, m.git(), gitguard.InDirectory(repository, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", from, to, "--")...)
+	cmd.Env = controlGitEnvironment(nil)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		if message != "" {
+			return nil, fmt.Errorf("list changed paths: %w: %s", err, message)
+		}
+		return nil, fmt.Errorf("list changed paths: %w", err)
+	}
+	parts := bytes.Split(output, []byte{0})
+	paths := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if len(part) == 0 {
+			continue
+		}
+		paths = append(paths, filepath.ToSlash(string(part)))
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
 // CommitAll snapshots an agent repair inside an isolated checkout. It never
 // moves the user's source checkout branch; the returned detached commit can be
 // re-reviewed, tested, and pushed only after policy passes.
@@ -223,6 +263,32 @@ func (m Manager) CommitAll(ctx context.Context, checkout Checkout, message strin
 	return checkout, nil
 }
 
+// PreserveRepairRevision gives a detached agent repair a stable local branch
+// before its worktree is removed. It never moves an existing branch: rerunning
+// with a different revision fails closed so evidence cannot silently change.
+func (m Manager) PreserveRepairRevision(ctx context.Context, repository, runID, revision string) (string, error) {
+	if !safeRunID.MatchString(runID) {
+		return "", fmt.Errorf("unsafe run id %q", runID)
+	}
+	resolved, err := m.ResolveRevision(ctx, repository, revision)
+	if err != nil {
+		return "", err
+	}
+	branch := "releaseplane/repairs/" + runID
+	ref := "refs/heads/" + branch
+	if existing, lookupErr := runGit(ctx, m.git(), repository, "rev-parse", "--verify", ref+"^{commit}"); lookupErr == nil {
+		if existing != resolved {
+			return "", fmt.Errorf("repair branch %s already points to %s instead of %s", branch, existing, resolved)
+		}
+		return branch, nil
+	}
+	const zeroRevision = "0000000000000000000000000000000000000000"
+	if _, err := runGit(ctx, m.git(), repository, "update-ref", ref, resolved, zeroRevision); err != nil {
+		return "", fmt.Errorf("preserve repair revision on %s: %w", branch, err)
+	}
+	return branch, nil
+}
+
 func (m Manager) git() string {
 	if m.Git != "" {
 		return m.Git
@@ -235,8 +301,8 @@ func runGit(ctx context.Context, git, directory string, arguments ...string) (st
 }
 
 func runGitWithEnvironment(ctx context.Context, git, directory string, environment []string, arguments ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, git, append([]string{"-C", directory}, arguments...)...)
-	cmd.Env = append(os.Environ(), environment...)
+	cmd := exec.CommandContext(ctx, git, gitguard.InDirectory(directory, arguments...)...)
+	cmd.Env = controlGitEnvironment(environment)
 	output, err := cmd.CombinedOutput()
 	value := strings.TrimSpace(string(output))
 	if err != nil {
@@ -246,4 +312,10 @@ func runGitWithEnvironment(ctx context.Context, git, directory string, environme
 		return "", err
 	}
 	return value, nil
+}
+
+func controlGitEnvironment(environment []string) []string {
+	result := append([]string{}, os.Environ()...)
+	result = append(result, "GIT_LFS_SKIP_SMUDGE=1")
+	return append(result, environment...)
 }

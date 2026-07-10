@@ -1,11 +1,106 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestShellExecutorSandboxIntegration(t *testing.T) {
+	if os.Getenv("RELEASEPLANE_RUN_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set RELEASEPLANE_RUN_SANDBOX_INTEGRATION=1 to exercise macOS sandbox-exec")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox integration")
+	}
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "must-not-read")
+	if err := os.WriteFile(secretPath, []byte("sensitive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outputPath := filepath.Join(workspace, "allowed-output")
+	command := fmt.Sprintf("if /bin/cat %s >/dev/null 2>&1; then exit 91; fi; printf sandboxed > %s",
+		strconv.Quote(secretPath), strconv.Quote(outputPath))
+	result := (ShellExecutor{}).Run(context.Background(), Step{
+		ID: "sandbox-integration", Command: command, WorkingDirectory: workspace,
+		Environment: map[string]string{"PATH": outside, "HOME": outside, "GOCACHE": outside},
+		Sandbox:     SandboxPolicy{Enabled: true}, Timeout: 10 * time.Second,
+	}, nil)
+	if result.Status != StepSucceeded {
+		t.Fatalf("sandboxed step = %+v", result)
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil || string(data) != "sandboxed" {
+		t.Fatalf("allowed write = %q, %v", data, err)
+	}
+}
+
+func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "private")
+	got := environmentMap(isolateSandboxEnvironment(
+		[]string{"PATH=/attacker/bin", "HOME=/attacker", "GOCACHE=/attacker/cache", "GOROOT=/attacker/go"},
+		[]string{"PATH=/trusted/bin:/usr/bin", "GOROOT=/trusted/go"},
+		root,
+	))
+	if got["PATH"] != "/trusted/bin:/usr/bin" || got["GOROOT"] != "/trusted/go" {
+		t.Fatalf("trusted tool paths not pinned: %#v", got)
+	}
+	for name, value := range map[string]string{
+		"HOME": root + "/home", "TMPDIR": root + "/tmp", "GOCACHE": root + "/cache/go-build",
+		"GOMODCACHE": root + "/cache/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm",
+	} {
+		if got[name] != value {
+			t.Errorf("%s = %q, want %q", name, got[name], value)
+		}
+	}
+	for _, value := range got {
+		if strings.Contains(value, "/attacker") {
+			t.Fatalf("attacker-controlled authority survived isolation: %#v", got)
+		}
+	}
+}
+
+func TestShellExecutorSandboxNetworkIntegration(t *testing.T) {
+	if os.Getenv("RELEASEPLANE_RUN_SANDBOX_INTEGRATION") != "1" {
+		t.Skip("set RELEASEPLANE_RUN_SANDBOX_INTEGRATION=1 to exercise macOS sandbox-exec")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox integration")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		_, _ = response.Write([]byte("reachable"))
+	}))
+	defer server.Close()
+	workspace := t.TempDir()
+
+	denied := (ShellExecutor{}).Run(context.Background(), Step{
+		ID: "network-denied", WorkingDirectory: workspace,
+		Command: fmt.Sprintf("if /usr/bin/curl -fsS %s >/dev/null 2>&1; then exit 92; fi; printf denied", strconv.Quote(server.URL)),
+		Sandbox: SandboxPolicy{Enabled: true}, Timeout: 10 * time.Second,
+	}, nil)
+	if denied.Status != StepSucceeded || denied.Output != "denied" {
+		t.Fatalf("offline sandbox reached network: %+v", denied)
+	}
+
+	allowed := (ShellExecutor{}).Run(context.Background(), Step{
+		ID: "network-allowed", WorkingDirectory: workspace,
+		Command: fmt.Sprintf("/usr/bin/curl -fsS %s", strconv.Quote(server.URL)),
+		Sandbox: SandboxPolicy{Enabled: true, AllowNetwork: true}, Timeout: 10 * time.Second,
+	}, nil)
+	if allowed.Status != StepSucceeded || allowed.Output != "reachable" {
+		t.Fatalf("network-enabled sandbox could not reach endpoint: %+v", allowed)
+	}
+}
 
 func TestShellExecutorSuccessAndEnvironment(t *testing.T) {
 	result := (ShellExecutor{}).Run(context.Background(), Step{
@@ -50,5 +145,24 @@ func TestShellExecutorDoesNotInheritArbitrarySecrets(t *testing.T) {
 	}, nil)
 	if result.Status != StepSucceeded || result.Output != "safe" {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+}
+
+func TestShellExecutorRedactsSecretsFromEvidenceAndLogs(t *testing.T) {
+	var log bytes.Buffer
+	result := (ShellExecutor{}).Run(context.Background(), Step{
+		ID: "redact", Command: `printf '%s' "$DEPLOY_TOKEN"`, Environment: map[string]string{"DEPLOY_TOKEN": "super-secret-token"},
+		SensitiveValues: []string{"super-secret-token"}, Timeout: time.Second,
+	}, &log)
+	if result.Status != StepSucceeded || result.Output != "[REDACTED]" || log.String() != "[REDACTED]" {
+		t.Fatalf("secret was not redacted: result=%+v log=%q", result, log.String())
+	}
+}
+
+func TestRedactOutputIncludesShortAndOverlappingSecrets(t *testing.T) {
+	got := redactOutput("abc-a-xy-A", []string{"", "a", "abc", "xy", "A", "abc"})
+	want := "[REDACTED]-[REDACTED]-[REDACTED]-[REDACTED]"
+	if got != want {
+		t.Fatalf("redactOutput() = %q, want %q", got, want)
 	}
 }
