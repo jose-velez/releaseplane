@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/releaseplane/releaseplane/internal/agent"
-	"github.com/releaseplane/releaseplane/internal/control"
-	"github.com/releaseplane/releaseplane/internal/store"
+	"github.com/jose-velez/releaseplane/internal/agent"
+	"github.com/jose-velez/releaseplane/internal/control"
+	"github.com/jose-velez/releaseplane/internal/store"
 )
 
 type Server struct {

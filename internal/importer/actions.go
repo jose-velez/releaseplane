@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/releaseplane/releaseplane/internal/config"
-	"github.com/releaseplane/releaseplane/internal/gitguard"
+	"github.com/jose-velez/releaseplane/internal/config"
+	"github.com/jose-velez/releaseplane/internal/gitguard"
 	"gopkg.in/yaml.v3"
 )
 

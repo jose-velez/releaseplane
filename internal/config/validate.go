@@ -23,7 +23,7 @@ var (
 // these values so manifest input cannot widen a host sandbox or redirect a
 // privileged deployment client through an attacker-controlled path.
 var reservedEnvironmentNames = map[string]struct{}{
-	"PATH": {}, "HOME": {}, "TMPDIR": {}, "TMP": {}, "TEMP": {}, "TEMPDIR": {},
+	"PATH": {}, "HOME": {}, "CFFIXED_USER_HOME": {}, "TMPDIR": {}, "TMP": {}, "TEMP": {}, "TEMPDIR": {},
 	"XDG_CACHE_HOME": {}, "XDG_CONFIG_HOME": {}, "XDG_DATA_HOME": {}, "XDG_STATE_HOME": {}, "XDG_RUNTIME_DIR": {},
 	"GOCACHE": {}, "GOMODCACHE": {}, "GOPATH": {}, "GOROOT": {}, "GOENV": {}, "GOTOOLDIR": {},
 	"CLANG_MODULE_CACHE_PATH": {}, "SWIFTPM_MODULECACHE_OVERRIDE": {},
@@ -352,6 +352,9 @@ func validateSecretBindings(path string, bindings map[string]string, problems *[
 }
 
 func isReservedEnvironmentName(name string) bool {
+	if strings.HasPrefix(name, "SWIFTPM_PLATFORM_PATH_") || strings.HasPrefix(name, "SWIFTPM_SDKROOT_") {
+		return true
+	}
 	_, reserved := reservedEnvironmentNames[name]
 	return reserved
 }

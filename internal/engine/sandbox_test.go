@@ -62,6 +62,7 @@ func TestMacOSSandboxProfileScopesFilesAndImportsSystemRules(t *testing.T) {
 		"(literal \"/toolchains/bin\")",
 		"(literal \"/Applications/Xcode.app/Contents\")",
 		"(literal \"/Applications/Xcode.app/Contents/Developer\")",
+		"(literal \"/private/tmp/xcrun_db\")",
 		"(literal \"/repo/.git\")",
 		"(literal \"/shared/build\")",
 	} {
@@ -208,6 +209,7 @@ func sandboxTestRequest() shellInvocationRequest {
 			"GOROOT=/toolchains/go",
 			"GOMODCACHE=/toolchains/go-mod",
 			"DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
+			"RELEASEPLANE_XCRUN_CACHE_PATH=/private/tmp/xcrun_db",
 		},
 		Sandbox: SandboxPolicy{
 			Enabled:       true,

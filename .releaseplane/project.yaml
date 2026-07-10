@@ -12,11 +12,13 @@ pipeline:
     - id: go-test
       name: Go tests with race detector
       run: go test -race ./...
+      network: true
       timeoutSeconds: 900
     - id: go-vet
       name: Go vet
       run: go vet ./...
       needs: [go-test]
+      network: true
       timeoutSeconds: 600
     - id: swift-test
       name: Swift menu app tests
@@ -31,4 +33,3 @@ policy:
   autonomy: validate
   resourceWeight: 2
   requireCleanTree: true
-

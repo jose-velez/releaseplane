@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/releaseplane/releaseplane/internal/gitguard"
+	"github.com/jose-velez/releaseplane/internal/gitguard"
 )
 
 var safeRunID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)

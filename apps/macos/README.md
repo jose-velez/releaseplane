@@ -44,7 +44,7 @@ The packaged app adds the standard Apple Silicon Homebrew, Intel Homebrew, and s
 ## Test
 
 ```bash
-swift test
+swift test --disable-sandbox
 ```
 
 Tests use an injected HTTP transport and do not require a running daemon.

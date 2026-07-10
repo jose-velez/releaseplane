@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/releaseplane/releaseplane/internal/gitguard"
+	"github.com/jose-velez/releaseplane/internal/gitguard"
 )
 
 type CommandRunner interface {

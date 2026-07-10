@@ -8,7 +8,7 @@ agent review -> repair loop -> isolated checks -> PR/status -> approval -> nativ
 
 One daemon manages multiple repositories concurrently. The first client is a native macOS menu-bar app, and the same engine is available through a CLI, loopback API, and MCP server.
 
-> Status: public beta candidate. The v1 manifest is strict, but compatibility is not guaranteed until v0.1 is tagged.
+> Status: v0.1.0-beta.1. The v1 manifest is strict, but interfaces may still change before v0.1.0.
 
 ## What works today
 
@@ -67,6 +67,8 @@ Build the native app bundle:
 make app
 open dist/ReleasePlane.app
 ```
+
+`make release` creates an Apple Silicon beta archive, a SHA-256 checksum, and complete bundled dependency notices. The current public beta is ad-hoc signed for local use and is not Apple-notarized; see the installation note in the archive. A Developer ID identity is required for a notarized public binary.
 
 The app contains the daemon and starts it when needed. State, the loopback API token, worktrees, and redacted run evidence live under `~/.releaseplane` by default.
 

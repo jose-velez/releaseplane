@@ -287,10 +287,44 @@ func addTrustedDeveloperDirectory(environment []string) []string {
 		return environment
 	}
 	environment = setEnvironment(environment, "DEVELOPER_DIR", directory)
+	xcrunEnvironment := []string{"DEVELOPER_DIR=" + directory, "PATH=/usr/bin:/bin"}
+	platform := filepath.Join(directory, "Platforms", "MacOSX.platform")
+	if info, err := os.Stat(platform); err == nil && info.IsDir() {
+		environment = setEnvironment(environment, "SWIFTPM_PLATFORM_PATH_macosx", platform)
+	}
 	if values["SDKROOT"] == "" {
-		sdk := filepath.Join(directory, "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk")
-		if _, err := os.Stat(sdk); err == nil {
-			environment = setEnvironment(environment, "SDKROOT", sdk)
+		// Resolve the versioned SDK before entering Seatbelt. Inside the sandbox,
+		// xcrun cannot atomically refresh its per-user cache without gaining write
+		// access outside the step's private temp directory. SwiftPM also needs the
+		// versioned path (rather than the generic MacOSX.sdk symlink) to add the
+		// platform Developer frameworks that contain Swift Testing.
+		command := exec.Command("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path")
+		command.Env = xcrunEnvironment
+		if output, err := command.Output(); err == nil {
+			sdk := strings.TrimSpace(string(output))
+			canonicalDeveloper := canonicalSandboxPath(directory)
+			canonicalSDK := canonicalSandboxPath(sdk)
+			if relative, relErr := filepath.Rel(canonicalDeveloper, canonicalSDK); relErr == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative) {
+				if info, statErr := os.Stat(canonicalSDK); statErr == nil && info.IsDir() {
+					// Preserve xcrun's versioned symlink in the environment. SwiftPM
+					// uses its basename to recognize an Apple platform SDK; the sandbox
+					// profile separately canonicalizes the read grant.
+					environment = setEnvironment(environment, "SDKROOT", sdk)
+					environment = setEnvironment(environment, "SWIFTPM_SDKROOT_macosx", sdk)
+				}
+			}
+		}
+	}
+	// SwiftPM invokes xcrun directly when it derives XCTest's executable path.
+	// Warm that lookup before Seatbelt starts, then grant the step read-only
+	// access to the single cache file. This avoids granting write access to the
+	// user's Darwin temp directory while preserving ordinary `swift test`.
+	xctest := exec.Command("/usr/bin/xcrun", "--sdk", "macosx", "--find", "xctest")
+	xctest.Env = xcrunEnvironment
+	_ = xctest.Run()
+	if cachePath := filepath.Join(os.TempDir(), "xcrun_db"); filepath.IsAbs(cachePath) {
+		if info, err := os.Stat(cachePath); err == nil && info.Mode().IsRegular() {
+			environment = setEnvironment(environment, "RELEASEPLANE_XCRUN_CACHE_PATH", cachePath)
 		}
 	}
 	toolchainBin := filepath.Join(directory, "Toolchains", "XcodeDefault.xctoolchain", "usr", "bin")
@@ -301,6 +335,12 @@ func addTrustedDeveloperDirectory(environment []string) []string {
 
 func addTrustedGoToolchain(environment []string) []string {
 	values := environmentMap(environment)
+	if moduleCache := strings.TrimSpace(values["GOMODCACHE"]); moduleCache != "" {
+		if info, err := os.Stat(moduleCache); err != nil || !info.IsDir() {
+			environment = unsetEnvironment(environment, "GOMODCACHE")
+			delete(values, "GOMODCACHE")
+		}
+	}
 	if values["GOMODCACHE"] != "" && values["GOROOT"] != "" && values["GOTOOLDIR"] != "" {
 		return environment
 	}
@@ -321,9 +361,16 @@ func addTrustedGoToolchain(environment []string) []string {
 		if values[name] != "" {
 			continue
 		}
-		if path := strings.TrimSpace(discovered[name]); filepath.IsAbs(path) {
-			environment = setEnvironment(environment, name, path)
+		path := strings.TrimSpace(discovered[name])
+		if !filepath.IsAbs(path) {
+			continue
 		}
+		if name == "GOMODCACHE" {
+			if info, err := os.Stat(path); err != nil || !info.IsDir() {
+				continue
+			}
+		}
+		environment = setEnvironment(environment, name, path)
 	}
 	return environment
 }
@@ -379,6 +426,16 @@ func unsetEnvironment(environment []string, name string) []string {
 	return result
 }
 
+func unsetEnvironmentPrefix(environment []string, prefix string) []string {
+	result := environment[:0]
+	for _, entry := range environment {
+		if !strings.HasPrefix(entry, prefix) {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
 // isolateSandboxEnvironment pins every path that tools commonly interpret as
 // a home, cache, configuration, runtime, or toolchain location. Writable paths
 // are private to this step. Read-only toolchain locations come only from the
@@ -386,6 +443,7 @@ func unsetEnvironment(environment []string, name string) []string {
 func isolateSandboxEnvironment(environment, trusted []string, root string) []string {
 	private := map[string]string{
 		"HOME":                         filepath.Join(root, "home"),
+		"CFFIXED_USER_HOME":            filepath.Join(root, "home"),
 		"TMPDIR":                       filepath.Join(root, "tmp"),
 		"TMP":                          filepath.Join(root, "tmp"),
 		"TEMP":                         filepath.Join(root, "tmp"),
@@ -416,7 +474,9 @@ func isolateSandboxEnvironment(environment, trusted []string, root string) []str
 	}
 
 	trustedValues := environmentMap(trusted)
-	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "GOMODCACHE", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME"} {
+	environment = unsetEnvironmentPrefix(environment, "SWIFTPM_PLATFORM_PATH_")
+	environment = unsetEnvironmentPrefix(environment, "SWIFTPM_SDKROOT_")
+	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "GOMODCACHE", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "SWIFTPM_PLATFORM_PATH_macosx", "SWIFTPM_SDKROOT_macosx", "NODE_PATH", "RUSTUP_HOME"} {
 		environment = unsetEnvironment(environment, name)
 		if value := trustedValues[name]; value != "" {
 			environment = setEnvironment(environment, name, value)

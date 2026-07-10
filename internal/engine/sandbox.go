@@ -144,17 +144,21 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 }
 
 var sandboxReadableEnvironmentPaths = []string{
+	"RELEASEPLANE_XCRUN_CACHE_PATH",
 	"GOROOT",
 	"GOTOOLDIR",
 	"GOMODCACHE",
 	"JAVA_HOME",
 	"SDKROOT",
 	"DEVELOPER_DIR",
+	"SWIFTPM_PLATFORM_PATH_macosx",
+	"SWIFTPM_SDKROOT_macosx",
 	"NODE_PATH",
 	"RUSTUP_HOME",
 }
 
 var sandboxSystemReadPaths = []string{
+	"/Library/Preferences/com.apple.dt.Xcode.plist",
 	"/private/etc/hosts",
 	"/private/etc/resolv.conf",
 	"/private/etc/ssl",

@@ -129,10 +129,7 @@ struct APIClientTests {
 
   @Test("Discovers the API token with explicit, data-directory, then home precedence")
   func discoversTokenWithDocumentedPrecedence() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      UUID().uuidString,
-      isDirectory: true
-    )
+    let root = isolatedTemporaryDirectory()
     let home = root.appendingPathComponent("home", isDirectory: true)
     let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
     let homeTokenDirectory = home.appendingPathComponent(".releaseplane", isDirectory: true)
@@ -177,10 +174,7 @@ struct APIClientTests {
 
   @Test("An empty data-directory token falls back to the home token")
   func ignoresEmptyDiscoveredToken() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      UUID().uuidString,
-      isDirectory: true
-    )
+    let root = isolatedTemporaryDirectory()
     let home = root.appendingPathComponent("home", isDirectory: true)
     let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
     let homeTokenDirectory = home.appendingPathComponent(".releaseplane", isDirectory: true)
@@ -209,10 +203,7 @@ struct APIClientTests {
 
   @Test("A client discovers a token created after the client launches")
   func discoversTokenLazily() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-      UUID().uuidString,
-      isDirectory: true
-    )
+    let root = isolatedTemporaryDirectory()
     let home = root.appendingPathComponent("home", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
@@ -376,6 +367,16 @@ struct APIClientTests {
       ),
       transport: transport
     )
+  }
+
+  private func isolatedTemporaryDirectory() -> URL {
+    let base: URL
+    if let path = ProcessInfo.processInfo.environment["TMPDIR"], !path.isEmpty {
+      base = URL(fileURLWithPath: path, isDirectory: true)
+    } else {
+      base = FileManager.default.temporaryDirectory
+    }
+    return base.appendingPathComponent(UUID().uuidString, isDirectory: true)
   }
 }
 

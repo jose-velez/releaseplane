@@ -18,21 +18,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/releaseplane/releaseplane/internal/agent"
-	"github.com/releaseplane/releaseplane/internal/api"
-	"github.com/releaseplane/releaseplane/internal/control"
-	"github.com/releaseplane/releaseplane/internal/engine"
-	"github.com/releaseplane/releaseplane/internal/importer"
-	"github.com/releaseplane/releaseplane/internal/local"
-	"github.com/releaseplane/releaseplane/internal/mcp"
-	"github.com/releaseplane/releaseplane/internal/store"
-	"github.com/releaseplane/releaseplane/internal/worktree"
+	"github.com/jose-velez/releaseplane/internal/agent"
+	"github.com/jose-velez/releaseplane/internal/api"
+	"github.com/jose-velez/releaseplane/internal/control"
+	"github.com/jose-velez/releaseplane/internal/engine"
+	"github.com/jose-velez/releaseplane/internal/importer"
+	"github.com/jose-velez/releaseplane/internal/local"
+	"github.com/jose-velez/releaseplane/internal/mcp"
+	"github.com/jose-velez/releaseplane/internal/store"
+	"github.com/jose-velez/releaseplane/internal/worktree"
 )
 
-const (
-	version                  = "0.1.0-beta.1"
-	defaultSchedulerCapacity = 8
-)
+var version = "0.1.0-beta.1"
+
+const defaultSchedulerCapacity = 8
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

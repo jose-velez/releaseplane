@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/releaseplane/releaseplane/internal/agent"
-	"github.com/releaseplane/releaseplane/internal/config"
-	"github.com/releaseplane/releaseplane/internal/engine"
-	"github.com/releaseplane/releaseplane/internal/store"
-	"github.com/releaseplane/releaseplane/internal/worktree"
+	"github.com/jose-velez/releaseplane/internal/agent"
+	"github.com/jose-velez/releaseplane/internal/config"
+	"github.com/jose-velez/releaseplane/internal/engine"
+	"github.com/jose-velez/releaseplane/internal/store"
+	"github.com/jose-velez/releaseplane/internal/worktree"
 )
 
 func TestRegisterAndValidateProjectEndToEnd(t *testing.T) {

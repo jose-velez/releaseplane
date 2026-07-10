@@ -1,4 +1,4 @@
-module github.com/releaseplane/releaseplane
+module github.com/jose-velez/releaseplane
 
 go 1.26.0
 

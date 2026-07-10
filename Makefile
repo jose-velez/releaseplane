@@ -1,7 +1,7 @@
 GO ?= go
 SWIFT ?= swift
 
-.PHONY: build test check macos app clean
+.PHONY: build test check macos app release clean
 
 build:
 	mkdir -p bin
@@ -16,9 +16,12 @@ macos:
 app:
 	GO=$(GO) ./scripts/build-macos-app.sh
 
+release: app
+	GO=$(GO) ./scripts/package-macos-release.sh
+
 check: test
 	$(GO) vet ./...
-	cd apps/macos && $(SWIFT) test
+	cd apps/macos && $(SWIFT) test --disable-sandbox
 
 clean:
 	rm -rf bin apps/macos/.build

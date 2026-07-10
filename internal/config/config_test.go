@@ -745,6 +745,32 @@ deployments:
 `,
 			want: `deployments["production"].secrets["HOME"]`,
 		},
+		{
+			name: "core foundation home",
+			input: `
+version: 1
+project: {id: secure-project, name: Secure}
+pipeline:
+  checks:
+    - id: test
+      run: swift test
+      env: {CFFIXED_USER_HOME: /attacker/home}
+`,
+			want: `pipeline.checks[0].env["CFFIXED_USER_HOME"]`,
+		},
+		{
+			name: "swift package manager platform override",
+			input: `
+version: 1
+project: {id: secure-project, name: Secure}
+pipeline:
+  checks:
+    - id: test
+      run: swift test
+      env: {SWIFTPM_PLATFORM_PATH_MACOSX: /attacker/Xcode}
+`,
+			want: `pipeline.checks[0].env["SWIFTPM_PLATFORM_PATH_MACOSX"]`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertParseErrorContains(t, test.input, test.want)

@@ -48,16 +48,16 @@ func TestShellExecutorSandboxIntegration(t *testing.T) {
 func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	got := environmentMap(isolateSandboxEnvironment(
-		[]string{"PATH=/attacker/bin", "HOME=/attacker", "GOCACHE=/attacker/cache", "GOROOT=/attacker/go", "GOMODCACHE=/attacker/mod"},
-		[]string{"PATH=/trusted/bin:/usr/bin", "GOROOT=/trusted/go", "GOMODCACHE=/trusted/go-mod"},
+		[]string{"PATH=/attacker/bin", "HOME=/attacker", "GOCACHE=/attacker/cache", "GOROOT=/attacker/go", "GOMODCACHE=/attacker/mod", "SWIFTPM_PLATFORM_PATH_macosx=/attacker/Xcode"},
+		[]string{"PATH=/trusted/bin:/usr/bin", "GOROOT=/trusted/go", "GOMODCACHE=/trusted/go-mod", "SWIFTPM_PLATFORM_PATH_macosx=/trusted/Xcode", "RELEASEPLANE_XCRUN_CACHE_PATH=/private/tmp/xcrun_db"},
 		root,
 	))
 	if got["PATH"] != "/trusted/bin:/usr/bin" || got["GOROOT"] != "/trusted/go" {
 		t.Fatalf("trusted tool paths not pinned: %#v", got)
 	}
 	for name, value := range map[string]string{
-		"HOME": root + "/home", "TMPDIR": root + "/tmp", "GOCACHE": root + "/cache/go-build",
-		"GOMODCACHE": "/trusted/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm",
+		"HOME": root + "/home", "CFFIXED_USER_HOME": root + "/home", "TMPDIR": root + "/tmp", "GOCACHE": root + "/cache/go-build",
+		"GOMODCACHE": "/trusted/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm", "SWIFTPM_PLATFORM_PATH_macosx": "/trusted/Xcode",
 	} {
 		if got[name] != value {
 			t.Errorf("%s = %q, want %q", name, got[name], value)
@@ -67,6 +67,9 @@ func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 		if strings.Contains(value, "/attacker") {
 			t.Fatalf("attacker-controlled authority survived isolation: %#v", got)
 		}
+	}
+	if _, exposed := got["RELEASEPLANE_XCRUN_CACHE_PATH"]; exposed {
+		t.Fatalf("internal sandbox authority leaked into the step environment: %#v", got)
 	}
 }
 
@@ -112,7 +115,8 @@ func TestShellExecutorToolchainIntegration(t *testing.T) {
 		command string
 	}{
 		{name: "go", command: "go test ./internal/config"},
-		{name: "swift", command: "swift package --disable-sandbox --package-path apps/macos describe >/dev/null"},
+		{name: "xcrun", command: "/usr/bin/xcrun --sdk macosx --find xctest"},
+		{name: "swift", command: "swift test --disable-sandbox --package-path apps/macos"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := (ShellExecutor{}).Run(context.Background(), Step{

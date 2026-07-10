@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/releaseplane/releaseplane/internal/engine"
-	"github.com/releaseplane/releaseplane/internal/local"
+	"github.com/jose-velez/releaseplane/internal/engine"
+	"github.com/jose-velez/releaseplane/internal/local"
 )
 
 func TestDefaultSchedulerCapacityRunsMaximumManifestWeight(t *testing.T) {
