@@ -21,7 +21,7 @@ func TestCodexReviewArgumentsPinBaseInSchemaConstrainedPrompt(t *testing.T) {
 		}
 	}
 	joined := strings.Join(arguments, "\n")
-	for _, expected := range []string{"exec\nreview", "--base\norigin/main", "--output-schema\n/tmp/schema.json", "--ignore-user-config", "--ignore-rules", `pinned base ref "origin/main"`} {
+	for _, expected := range []string{"exec\nreview", "--base\norigin/main", "--output-schema\n/tmp/schema.json", "--ignore-user-config", "--ignore-rules"} {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("arguments %#v missing %q", arguments, expected)
 		}

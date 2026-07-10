@@ -125,19 +125,33 @@ func codexReviewArguments(repository, base, schemaPath, resultPath, customPrompt
 	if strings.TrimSpace(repository) == "" || strings.TrimSpace(base) == "" {
 		return nil, errors.New("repository and pinned review base are required")
 	}
-	prompt := fmt.Sprintf(`Review the committed candidate at HEAD against the pinned base ref %q. Inspect the complete diff and relevant surrounding code. Report only real release risks: correctness, security, privacy, data loss, concurrency, migrations, backward compatibility, missing validation, and user-visible regressions. Do not edit files, commit, push, merge, or execute mutating commands. Mark every critical or high-severity finding as blocking. Return only the schema-constrained JSON report.`, base)
-	if custom := strings.TrimSpace(customPrompt); custom != "" {
-		prompt += "\n\nAdditional review instructions:\n" + custom
+	if strings.TrimSpace(customPrompt) == "" {
+		// Codex's dedicated review mode owns the review instructions and rejects a
+		// positional prompt when --base is present. The output schema still gives
+		// ReleasePlane deterministic, validated findings.
+		return []string{
+			"exec", "review",
+			"--base", base,
+			"--json",
+			"--ephemeral",
+			"--ignore-user-config",
+			"--ignore-rules",
+			"--output-schema", schemaPath,
+			"--output-last-message", resultPath,
+		}, nil
 	}
+	prompt := fmt.Sprintf(`Review the committed candidate at HEAD against the pinned base ref %q. Inspect the complete diff and relevant surrounding code. Report only real release risks: correctness, security, privacy, data loss, concurrency, migrations, backward compatibility, missing validation, and user-visible regressions. Do not edit files, commit, push, merge, or execute mutating commands. Mark every critical or high-severity finding as blocking. Return only the schema-constrained JSON report.`, base)
+	prompt += "\n\nAdditional review instructions:\n" + strings.TrimSpace(customPrompt)
 	return []string{
-		"exec", "review",
-		"--base", base,
+		"exec",
+		"--sandbox", "read-only",
 		"--json",
 		"--ephemeral",
 		"--ignore-user-config",
 		"--ignore-rules",
 		"--output-schema", schemaPath,
 		"--output-last-message", resultPath,
+		"-C", repository,
 		prompt,
 	}, nil
 }
