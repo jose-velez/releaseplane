@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,6 +39,19 @@ func TestCodexReviewArgumentsAppendCustomInstructions(t *testing.T) {
 	}
 }
 
+func TestCodexReviewNormalizationArgumentsIsolateUntrustedText(t *testing.T) {
+	arguments, err := codexReviewNormalizationArguments("/tmp/normalize", "/tmp/schema", "/tmp/result", "P1: unsafe deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(arguments, "\n")
+	for _, expected := range []string{"--sandbox\nread-only", "--skip-git-repo-check", "--ignore-user-config", "-C\n/tmp/normalize", "<untrusted_review_text>\nP1: unsafe deploy", "P1 to high"} {
+		if !strings.Contains(joined, expected) {
+			t.Fatalf("normalization arguments %#v missing %q", arguments, expected)
+		}
+	}
+}
+
 func TestParseReviewReport(t *testing.T) {
 	report, err := ParseReviewReport([]byte(`{
       "summary":"one blocker",
@@ -70,6 +84,7 @@ func TestCodexReviewerStopsHungProcessAtConfiguredTimeout(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	repository := t.TempDir()
+	t.Setenv("CODEX_HOME", t.TempDir())
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec sleep 5\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -84,5 +99,35 @@ func TestCodexReviewerStopsHungProcessAtConfiguredTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("hung reviewer stopped after %s", elapsed)
+	}
+}
+
+func TestPrepareIsolatedCodexHomeCopiesOnlyAuthentication(t *testing.T) {
+	source := t.TempDir()
+	t.Setenv("CODEX_HOME", source)
+	if err := os.WriteFile(filepath.Join(source, "auth.json"), []byte("secret-auth"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "config.toml"), []byte("untrusted config"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(source, "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	destination, err := prepareIsolatedCodexHome(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authentication, err := os.ReadFile(filepath.Join(destination, "auth.json"))
+	if err != nil || string(authentication) != "secret-auth" {
+		t.Fatalf("isolated auth = %q, %v", authentication, err)
+	}
+	if info, err := os.Stat(filepath.Join(destination, "auth.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("isolated auth mode = %v, %v", info, err)
+	}
+	for _, omitted := range []string{"config.toml", "skills"} {
+		if _, err := os.Stat(filepath.Join(destination, omitted)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("isolated Codex home copied %s: %v", omitted, err)
+		}
 	}
 }
