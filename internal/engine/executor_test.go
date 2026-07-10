@@ -166,3 +166,11 @@ func TestRedactOutputIncludesShortAndOverlappingSecrets(t *testing.T) {
 		t.Fatalf("redactOutput() = %q, want %q", got, want)
 	}
 }
+
+func TestTrustedDeveloperDirectoryPreservesExplicitHostValue(t *testing.T) {
+	environment := []string{"PATH=/usr/bin", "DEVELOPER_DIR=/trusted/Xcode"}
+	got := addTrustedDeveloperDirectory(environment)
+	if value := environmentMap(got)["DEVELOPER_DIR"]; value != "/trusted/Xcode" {
+		t.Fatalf("DEVELOPER_DIR = %q, want explicit trusted value", value)
+	}
+}

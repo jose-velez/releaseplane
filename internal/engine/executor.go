@@ -88,6 +88,7 @@ func (e ShellExecutor) Run(ctx context.Context, step Step, output io.Writer) Ste
 	// Manifest values are command input; they must never influence the sandbox
 	// profile, even when a caller bypasses config validation.
 	trustedEnvironment := inheritedEnvironment(inherit, nil)
+	trustedEnvironment = addTrustedDeveloperDirectory(trustedEnvironment)
 	temporaryRoot := ""
 	temporaryHome := ""
 	if step.Sandbox.Enabled {
@@ -239,7 +240,11 @@ func redactOutput(value string, secrets []string) string {
 
 func inheritedEnvironment(names []string, overrides map[string]string) []string {
 	if names == nil {
-		names = []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME", "GOCACHE", "GOMODCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE"}
+		names = []string{
+			"PATH", "TMPDIR", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME",
+			"GOROOT", "GOTOOLDIR", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME",
+			"GOCACHE", "GOMODCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE",
+		}
 	}
 	values := make(map[string]string, len(names))
 	for _, name := range names {
@@ -260,6 +265,27 @@ func inheritedEnvironment(names []string, overrides map[string]string) []string 
 		environment = append(environment, key+"="+values[key])
 	}
 	return environment
+}
+
+func addTrustedDeveloperDirectory(environment []string) []string {
+	if runtime.GOOS != "darwin" {
+		return environment
+	}
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, "DEVELOPER_DIR=") && strings.TrimPrefix(entry, "DEVELOPER_DIR=") != "" {
+			return environment
+		}
+	}
+	command := exec.Command("/usr/bin/xcode-select", "-p")
+	output, err := command.Output()
+	if err != nil {
+		return environment
+	}
+	directory := strings.TrimSpace(string(output))
+	if !filepath.IsAbs(directory) {
+		return environment
+	}
+	return append(environment, "DEVELOPER_DIR="+directory)
 }
 
 func contains(values []string, wanted string) bool {
