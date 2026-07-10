@@ -102,6 +102,30 @@ func TestShellExecutorSandboxNetworkIntegration(t *testing.T) {
 	}
 }
 
+func TestShellExecutorToolchainIntegration(t *testing.T) {
+	repository := os.Getenv("RELEASEPLANE_TOOLCHAIN_REPOSITORY")
+	if repository == "" {
+		t.Skip("set RELEASEPLANE_TOOLCHAIN_REPOSITORY to exercise real Go and Swift toolchains inside Seatbelt")
+	}
+	for _, test := range []struct {
+		name    string
+		command string
+	}{
+		{name: "go", command: "go test ./internal/config"},
+		{name: "swift", command: "swift package --disable-sandbox --package-path apps/macos describe >/dev/null"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := (ShellExecutor{}).Run(context.Background(), Step{
+				ID: test.name, Command: test.command, WorkingDirectory: repository,
+				Sandbox: SandboxPolicy{Enabled: true}, Timeout: 2 * time.Minute,
+			}, nil)
+			if result.Status != StepSucceeded {
+				t.Fatalf("sandboxed %s toolchain = %+v", test.name, result)
+			}
+		})
+	}
+}
+
 func TestShellExecutorSuccessAndEnvironment(t *testing.T) {
 	result := (ShellExecutor{}).Run(context.Background(), Step{
 		ID:          "hello",

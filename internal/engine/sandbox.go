@@ -61,6 +61,7 @@ func shellInvocation(request shellInvocationRequest, lookup executableLookup) (s
 func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 	readable := make(map[string]struct{})
 	writable := make(map[string]struct{})
+	metadataOnly := make(map[string]struct{})
 
 	workingDirectory, err := requiredSandboxPath("working directory", request.WorkingDirectory)
 	if err != nil {
@@ -117,6 +118,12 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 			addSandboxPath(readable, parent)
 		}
 	}
+	for path := range readable {
+		addSandboxAncestors(metadataOnly, path)
+	}
+	for path := range writable {
+		addSandboxAncestors(metadataOnly, path)
+	}
 
 	var profile strings.Builder
 	profile.WriteString("(version 1)\n")
@@ -131,6 +138,7 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 		profile.WriteString("(deny network*)\n")
 	}
 	writeSandboxPathRule(&profile, "file-read*", readable)
+	writeSandboxLiteralRule(&profile, "file-read-metadata", metadataOnly)
 	writeSandboxPathRule(&profile, "file-write*", writable)
 	return profile.String(), nil
 }
@@ -230,6 +238,21 @@ func addSandboxPath(paths map[string]struct{}, path string) {
 	}
 }
 
+func addSandboxAncestors(paths map[string]struct{}, path string) {
+	current := filepath.Dir(path)
+	for {
+		if current == "" || current == "." {
+			return
+		}
+		paths[current] = struct{}{}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return
+		}
+		current = parent
+	}
+}
+
 func writeSandboxPathRule(profile *strings.Builder, operation string, paths map[string]struct{}) {
 	ordered := make([]string, 0, len(paths))
 	for path := range paths {
@@ -242,6 +265,22 @@ func writeSandboxPathRule(profile *strings.Builder, operation string, paths map[
 		profile.WriteString("\n  (literal ")
 		profile.WriteString(sandboxString(path))
 		profile.WriteString(")\n  (subpath ")
+		profile.WriteString(sandboxString(path))
+		profile.WriteString(")")
+	}
+	profile.WriteString(")\n")
+}
+
+func writeSandboxLiteralRule(profile *strings.Builder, operation string, paths map[string]struct{}) {
+	ordered := make([]string, 0, len(paths))
+	for path := range paths {
+		ordered = append(ordered, path)
+	}
+	sort.Strings(ordered)
+	profile.WriteString("(allow ")
+	profile.WriteString(operation)
+	for _, path := range ordered {
+		profile.WriteString("\n  (literal ")
 		profile.WriteString(sandboxString(path))
 		profile.WriteString(")")
 	}

@@ -72,6 +72,20 @@ func TestMacOSSandboxProfileScopesFilesAndImportsSystemRules(t *testing.T) {
 	if strings.Contains(profile, "(allow process*)") {
 		t.Fatalf("profile grants broad process access:\n%s", profile)
 	}
+	metadataStart := strings.Index(profile, "(allow file-read-metadata")
+	writeStart := strings.Index(profile, "(allow file-write*")
+	if metadataStart < 0 || writeStart < metadataStart {
+		t.Fatalf("profile is missing ancestor metadata rule:\n%s", profile)
+	}
+	metadataRule := profile[metadataStart:writeStart]
+	for _, ancestor := range []string{"/", "/Applications", "/toolchains"} {
+		if !strings.Contains(metadataRule, "(literal \""+ancestor+"\")") {
+			t.Errorf("metadata rule missing ancestor %q:\n%s", ancestor, metadataRule)
+		}
+	}
+	if strings.Contains(metadataRule, "(subpath \"/Users\")") {
+		t.Fatalf("metadata traversal widened to a subtree:\n%s", metadataRule)
+	}
 
 	readRule := profile[strings.Index(profile, "(allow file-read*"):strings.Index(profile, "(allow file-write*")]
 	writeRule := profile[strings.Index(profile, "(allow file-write*"):]
