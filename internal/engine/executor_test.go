@@ -29,8 +29,12 @@ func TestShellExecutorSandboxIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	outputPath := filepath.Join(workspace, "allowed-output")
-	command := fmt.Sprintf("if /bin/cat %s >/dev/null 2>&1; then exit 91; fi; printf sandboxed > %s",
-		strconv.Quote(secretPath), strconv.Quote(outputPath))
+	gitControlPath := filepath.Join(workspace, ".git")
+	if err := os.WriteFile(gitControlPath, []byte("gitdir: safe\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := fmt.Sprintf("if /bin/cat %s >/dev/null 2>&1; then exit 91; fi; if printf hostile > %s 2>/dev/null; then exit 93; fi; printf sandboxed > %s",
+		strconv.Quote(secretPath), strconv.Quote(gitControlPath), strconv.Quote(outputPath))
 	result := (ShellExecutor{}).Run(context.Background(), Step{
 		ID: "sandbox-integration", Command: command, WorkingDirectory: workspace,
 		Environment: map[string]string{"PATH": outside, "HOME": outside, "GOCACHE": outside},
@@ -42,6 +46,10 @@ func TestShellExecutorSandboxIntegration(t *testing.T) {
 	data, err := os.ReadFile(outputPath)
 	if err != nil || string(data) != "sandboxed" {
 		t.Fatalf("allowed write = %q, %v", data, err)
+	}
+	gitControl, err := os.ReadFile(gitControlPath)
+	if err != nil || string(gitControl) != "gitdir: safe\n" {
+		t.Fatalf("Git control file was mutable: %q, %v", gitControl, err)
 	}
 }
 
@@ -57,7 +65,7 @@ func TestIsolateSandboxEnvironmentPinsAuthorityPaths(t *testing.T) {
 	}
 	for name, value := range map[string]string{
 		"HOME": root + "/home", "CFFIXED_USER_HOME": root + "/home", "TMPDIR": root + "/tmp", "GOCACHE": root + "/cache/go-build",
-		"GOMODCACHE": "/trusted/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm", "SWIFTPM_PLATFORM_PATH_macosx": "/trusted/Xcode",
+		"GOMODCACHE": root + "/cache/go-mod", "NPM_CONFIG_CACHE": root + "/cache/npm", "SWIFTPM_PLATFORM_PATH_macosx": "/trusted/Xcode",
 	} {
 		if got[name] != value {
 			t.Errorf("%s = %q, want %q", name, got[name], value)
@@ -111,17 +119,18 @@ func TestShellExecutorToolchainIntegration(t *testing.T) {
 		t.Skip("set RELEASEPLANE_TOOLCHAIN_REPOSITORY to exercise real Go and Swift toolchains inside Seatbelt")
 	}
 	for _, test := range []struct {
-		name    string
-		command string
+		name         string
+		command      string
+		allowNetwork bool
 	}{
-		{name: "go", command: "go test ./internal/config"},
+		{name: "go", command: "go test ./internal/config", allowNetwork: true},
 		{name: "xcrun", command: "/usr/bin/xcrun --sdk macosx --find xctest"},
 		{name: "swift", command: "swift test --disable-sandbox --package-path apps/macos"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := (ShellExecutor{}).Run(context.Background(), Step{
 				ID: test.name, Command: test.command, WorkingDirectory: repository,
-				Sandbox: SandboxPolicy{Enabled: true}, Timeout: 2 * time.Minute,
+				Sandbox: SandboxPolicy{Enabled: true, AllowNetwork: test.allowNetwork}, Timeout: 2 * time.Minute,
 			}, nil)
 			if result.Status != StepSucceeded {
 				t.Fatalf("sandboxed %s toolchain = %+v", test.name, result)

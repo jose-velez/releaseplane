@@ -825,55 +825,14 @@ func successfulRevisionProof(steps []config.Step, result engine.PipelineResult) 
 	return false
 }
 
-func hostSandboxPolicy(enabled bool, step config.Step, directory string) engine.SandboxPolicy {
+func hostSandboxPolicy(enabled bool, step config.Step, _ string) engine.SandboxPolicy {
 	if !enabled || step.Runtime != config.RuntimeHost {
 		return engine.SandboxPolicy{}
 	}
 	return engine.SandboxPolicy{
-		Enabled:       true,
-		AllowNetwork:  step.Network,
-		ReadOnlyPaths: gitMetadataPaths(directory),
+		Enabled:      true,
+		AllowNetwork: step.Network,
 	}
-}
-
-func gitMetadataPaths(directory string) []string {
-	dotGit := filepath.Join(directory, ".git")
-	info, err := os.Stat(dotGit)
-	if err != nil {
-		return nil
-	}
-	if info.IsDir() {
-		return []string{dotGit}
-	}
-	data, err := os.ReadFile(dotGit)
-	if err != nil {
-		return nil
-	}
-	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
-	gitDirValue := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-	if gitDirValue == line || gitDirValue == "" {
-		return nil
-	}
-	gitDir := gitDirValue
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(directory, gitDir)
-	}
-	gitDir = filepath.Clean(gitDir)
-	paths := []string{gitDir}
-	if commonData, commonErr := os.ReadFile(filepath.Join(gitDir, "commondir")); commonErr == nil {
-		commonDir := strings.TrimSpace(string(commonData))
-		if commonDir != "" {
-			if !filepath.IsAbs(commonDir) {
-				commonDir = filepath.Join(gitDir, commonDir)
-			}
-			commonDir = filepath.Clean(commonDir)
-			if commonDir != gitDir {
-				paths = append(paths, commonDir)
-			}
-		}
-	}
-	sort.Strings(paths)
-	return paths
 }
 
 func runtimeCommand(step config.Step, directory, runID string, environment map[string]string) string {

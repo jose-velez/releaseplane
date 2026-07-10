@@ -57,7 +57,7 @@ Steps form a DAG through `needs`. Required failures block release authority. Opt
 
 `env` adds literal, non-secret values to one step. Environment and secret binding names use uppercase letters, digits, and underscores. `RELEASEPLANE_*` and authority-bearing process/toolchain variables such as `PATH`, `HOME`, `TMPDIR`, Git/SSH/Docker configuration, and language cache locations are reserved; manifest input cannot turn those values into sandbox permissions. Use `secrets` for credentials instead of committing them as `env` values.
 
-Host and Docker steps are offline by default. Set `network: true` only on steps that need external access. Every deployment must declare a non-empty verification DAG with at least one `proof: revision` step that compares target-reported state to `RELEASEPLANE_DEPLOY_SHA`. Every revision-proof step must be required, and ReleasePlane records a verified deployment only when a revision-proof step actually succeeds. Other probes may declare `proof: readiness` or `proof: smoke`.
+Host and Docker steps are offline by default. Set `network: true` only on steps that need external access. Host language caches are private to each step rather than mounted from the user's account, so Go checks need `network: true` when required modules are not vendored. Every deployment must declare a non-empty verification DAG with at least one `proof: revision` step that compares target-reported state to `RELEASEPLANE_DEPLOY_SHA`. Every revision-proof step must be required, and ReleasePlane records a verified deployment only when a revision-proof step actually succeeds. Other probes may declare `proof: readiness` or `proof: smoke`.
 
 ## Deployment variables
 

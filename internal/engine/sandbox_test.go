@@ -58,7 +58,6 @@ func TestMacOSSandboxProfileScopesFilesAndImportsSystemRules(t *testing.T) {
 		"(literal \"/work/project\")",
 		"(literal \"/isolated\")",
 		"(literal \"/toolchains/go\")",
-		"(literal \"/toolchains/go-mod\")",
 		"(literal \"/toolchains/bin\")",
 		"(literal \"/Applications/Xcode.app/Contents\")",
 		"(literal \"/Applications/Xcode.app/Contents/Developer\")",
@@ -72,6 +71,9 @@ func TestMacOSSandboxProfileScopesFilesAndImportsSystemRules(t *testing.T) {
 	}
 	if strings.Contains(profile, "(allow process*)") {
 		t.Fatalf("profile grants broad process access:\n%s", profile)
+	}
+	if !strings.Contains(profile, "(deny file-write*") || !strings.Contains(profile, "(literal \"/work/project/.git\")") {
+		t.Fatalf("profile does not protect the worktree Git control path:\n%s", profile)
 	}
 	metadataStart := strings.Index(profile, "(allow file-read-metadata")
 	writeStart := strings.Index(profile, "(allow file-write*")
@@ -117,6 +119,27 @@ func TestMacOSSandboxProfileIgnoresUntrustedEnvironmentPaths(t *testing.T) {
 	}
 	if !strings.Contains(profile, "/toolchains/bin") || !strings.Contains(profile, "/toolchains/go") {
 		t.Fatalf("trusted toolchain paths are missing:\n%s", profile)
+	}
+}
+
+func TestMacOSSandboxProfileDoesNotExposeTrustedPathParents(t *testing.T) {
+	request := sandboxTestRequest()
+	request.TrustedEnvironment = []string{"PATH=/Users/victim/bin"}
+	profile, err := macOSSandboxProfile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readStart := strings.Index(profile, "(allow file-read*")
+	metadataStart := strings.Index(profile, "(allow file-read-metadata")
+	if readStart < 0 || metadataStart < readStart {
+		t.Fatalf("profile is missing read rules:\n%s", profile)
+	}
+	readRule := profile[readStart:metadataStart]
+	if !strings.Contains(readRule, "\"/Users/victim/bin\"") {
+		t.Fatalf("trusted PATH directory is missing:\n%s", readRule)
+	}
+	if strings.Contains(readRule, "(literal \"/Users/victim\")") || strings.Contains(readRule, "(subpath \"/Users/victim\")") {
+		t.Fatalf("trusted PATH exposed its parent directory:\n%s", readRule)
 	}
 }
 
@@ -207,7 +230,6 @@ func sandboxTestRequest() shellInvocationRequest {
 		TrustedEnvironment: []string{
 			"PATH=/toolchains/bin:/usr/bin",
 			"GOROOT=/toolchains/go",
-			"GOMODCACHE=/toolchains/go-mod",
 			"DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer",
 			"RELEASEPLANE_XCRUN_CACHE_PATH=/private/tmp/xcrun_db",
 		},

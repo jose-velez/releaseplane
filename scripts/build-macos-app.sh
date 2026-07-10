@@ -19,6 +19,7 @@ GOMODCACHE="${GOMODCACHE:-$ROOT/.build/go-mod-cache}" \
   "$GO_BINARY" build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$ROOT/bin/releaseplane" ./cmd/releaseplane
 
 HOME="$SWIFT_HOME" \
+CFFIXED_USER_HOME="$SWIFT_HOME" \
 XDG_CACHE_HOME="$BUILD_ROOT/swift-cache" \
 CLANG_MODULE_CACHE_PATH="$CLANG_CACHE" \
 SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_CACHE" \

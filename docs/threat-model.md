@@ -12,7 +12,7 @@ ReleasePlane assumes the local operator and operating system account are trusted
 ## Required controls
 
 - Secrets are referenced by name, resolved at execution time, redacted from output, and never persisted in manifests or run evidence.
-- Ordinary host checks run in a deny-by-default macOS sandbox with an isolated temporary home, no network unless declared, and no ambient SSH-agent, Docker, Keychain, or arbitrary environment credentials. Docker checks receive Docker client access only for the fixed wrapper invocation and use an offline container by default. Deployment adapters are the explicit privileged boundary.
+- Ordinary host checks run in a deny-by-default macOS sandbox with an isolated temporary home and language caches, no network unless declared, and no ambient SSH-agent, Docker, Keychain, Git repository metadata, or arbitrary environment credentials. The detached worktree's `.git` control path is write-protected. Docker checks receive Docker client access only for the fixed wrapper invocation and use an offline container by default. Deployment adapters are the explicit privileged boundary.
 - Pipeline checks cannot receive secret bindings. Secrets are allowed only at deployment and verification boundaries.
 - Repository-controlled Compose files are disabled unless `policy.allowPrivilegedContainers` explicitly accepts their host-mount authority.
 - A repository manifest cannot execute until its content digest is approved locally.

@@ -245,7 +245,7 @@ func inheritedEnvironment(names []string, overrides map[string]string) []string 
 		names = []string{
 			"PATH", "TMPDIR", "LANG", "LC_ALL", "SHELL", "USER", "LOGNAME",
 			"GOROOT", "GOTOOLDIR", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "NODE_PATH", "RUSTUP_HOME",
-			"GOCACHE", "GOMODCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE",
+			"GOCACHE", "GOPATH", "CLANG_MODULE_CACHE_PATH", "SWIFTPM_MODULECACHE_OVERRIDE",
 		}
 	}
 	values := make(map[string]string, len(names))
@@ -335,20 +335,14 @@ func addTrustedDeveloperDirectory(environment []string) []string {
 
 func addTrustedGoToolchain(environment []string) []string {
 	values := environmentMap(environment)
-	if moduleCache := strings.TrimSpace(values["GOMODCACHE"]); moduleCache != "" {
-		if info, err := os.Stat(moduleCache); err != nil || !info.IsDir() {
-			environment = unsetEnvironment(environment, "GOMODCACHE")
-			delete(values, "GOMODCACHE")
-		}
-	}
-	if values["GOMODCACHE"] != "" && values["GOROOT"] != "" && values["GOTOOLDIR"] != "" {
+	if values["GOROOT"] != "" && values["GOTOOLDIR"] != "" {
 		return environment
 	}
 	goExecutable, err := exec.LookPath("go")
 	if err != nil || !filepath.IsAbs(goExecutable) {
 		return environment
 	}
-	command := exec.Command(goExecutable, "env", "-json", "GOMODCACHE", "GOROOT", "GOTOOLDIR")
+	command := exec.Command(goExecutable, "env", "-json", "GOROOT", "GOTOOLDIR")
 	output, err := command.Output()
 	if err != nil {
 		return environment
@@ -357,18 +351,13 @@ func addTrustedGoToolchain(environment []string) []string {
 	if json.Unmarshal(output, &discovered) != nil {
 		return environment
 	}
-	for _, name := range []string{"GOMODCACHE", "GOROOT", "GOTOOLDIR"} {
+	for _, name := range []string{"GOROOT", "GOTOOLDIR"} {
 		if values[name] != "" {
 			continue
 		}
 		path := strings.TrimSpace(discovered[name])
 		if !filepath.IsAbs(path) {
 			continue
-		}
-		if name == "GOMODCACHE" {
-			if info, err := os.Stat(path); err != nil || !info.IsDir() {
-				continue
-			}
 		}
 		environment = setEnvironment(environment, name, path)
 	}
@@ -476,7 +465,7 @@ func isolateSandboxEnvironment(environment, trusted []string, root string) []str
 	trustedValues := environmentMap(trusted)
 	environment = unsetEnvironmentPrefix(environment, "SWIFTPM_PLATFORM_PATH_")
 	environment = unsetEnvironmentPrefix(environment, "SWIFTPM_SDKROOT_")
-	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "GOMODCACHE", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "SWIFTPM_PLATFORM_PATH_macosx", "SWIFTPM_SDKROOT_macosx", "NODE_PATH", "RUSTUP_HOME"} {
+	for _, name := range []string{"PATH", "GOROOT", "GOTOOLDIR", "JAVA_HOME", "SDKROOT", "DEVELOPER_DIR", "SWIFTPM_PLATFORM_PATH_macosx", "SWIFTPM_SDKROOT_macosx", "NODE_PATH", "RUSTUP_HOME"} {
 		environment = unsetEnvironment(environment, name)
 		if value := trustedValues[name]; value != "" {
 			environment = setEnvironment(environment, name, value)

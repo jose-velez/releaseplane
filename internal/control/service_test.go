@@ -483,31 +483,14 @@ func TestRuntimeCommandIsolatesDockerAndCompose(t *testing.T) {
 	}
 }
 
-func TestHostSandboxPolicyIncludesGitMetadataAndNetworkChoice(t *testing.T) {
-	root := t.TempDir()
-	worktreeDirectory := filepath.Join(root, "checkout")
-	gitDirectory := filepath.Join(root, "repository", ".git", "worktrees", "run")
-	commonDirectory := filepath.Clean(filepath.Join(gitDirectory, "..", ".."))
-	if err := os.MkdirAll(worktreeDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(gitDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(worktreeDirectory, ".git"), []byte("gitdir: "+gitDirectory+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gitDirectory, "commondir"), []byte("../..\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+func TestHostSandboxPolicyDoesNotExposeGitMetadata(t *testing.T) {
+	worktreeDirectory := filepath.Join(t.TempDir(), "checkout")
 	policy := hostSandboxPolicy(true, config.Step{Runtime: config.RuntimeHost, Network: true}, worktreeDirectory)
 	if !policy.Enabled || !policy.AllowNetwork {
 		t.Fatalf("policy = %#v", policy)
 	}
-	wantPaths := []string{commonDirectory, gitDirectory}
-	if strings.Join(policy.ReadOnlyPaths, "|") != strings.Join(wantPaths, "|") {
-		t.Fatalf("ReadOnlyPaths = %#v, want %#v", policy.ReadOnlyPaths, wantPaths)
+	if len(policy.ReadOnlyPaths) != 0 {
+		t.Fatalf("host checks can read external Git metadata: %#v", policy.ReadOnlyPaths)
 	}
 	if got := hostSandboxPolicy(true, config.Step{Runtime: config.RuntimeDocker}, worktreeDirectory); got.Enabled {
 		t.Fatalf("docker wrapper unexpectedly received host sandbox: %#v", got)

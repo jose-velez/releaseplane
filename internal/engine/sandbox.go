@@ -112,11 +112,6 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 			continue
 		}
 		addSandboxPath(readable, path)
-		// Tool managers commonly expose symlinks in a bin directory whose targets
-		// live beside that directory (for example Homebrew's Cellar).
-		if parent := filepath.Dir(path); parent != path && parent != string(filepath.Separator) {
-			addSandboxPath(readable, parent)
-		}
 	}
 	for path := range readable {
 		addSandboxAncestors(metadataOnly, path)
@@ -140,6 +135,7 @@ func macOSSandboxProfile(request shellInvocationRequest) (string, error) {
 	writeSandboxPathRule(&profile, "file-read*", readable)
 	writeSandboxLiteralRule(&profile, "file-read-metadata", metadataOnly)
 	writeSandboxPathRule(&profile, "file-write*", writable)
+	writeSandboxPathRule(&profile, "file-write*", map[string]struct{}{filepath.Join(workingDirectory, ".git"): {}}, "deny")
 	return profile.String(), nil
 }
 
@@ -147,7 +143,6 @@ var sandboxReadableEnvironmentPaths = []string{
 	"RELEASEPLANE_XCRUN_CACHE_PATH",
 	"GOROOT",
 	"GOTOOLDIR",
-	"GOMODCACHE",
 	"JAVA_HOME",
 	"SDKROOT",
 	"DEVELOPER_DIR",
@@ -257,13 +252,19 @@ func addSandboxAncestors(paths map[string]struct{}, path string) {
 	}
 }
 
-func writeSandboxPathRule(profile *strings.Builder, operation string, paths map[string]struct{}) {
+func writeSandboxPathRule(profile *strings.Builder, operation string, paths map[string]struct{}, dispositions ...string) {
 	ordered := make([]string, 0, len(paths))
 	for path := range paths {
 		ordered = append(ordered, path)
 	}
 	sort.Strings(ordered)
-	profile.WriteString("(allow ")
+	disposition := "allow"
+	if len(dispositions) != 0 {
+		disposition = dispositions[0]
+	}
+	profile.WriteString("(")
+	profile.WriteString(disposition)
+	profile.WriteString(" ")
 	profile.WriteString(operation)
 	for _, path := range ordered {
 		profile.WriteString("\n  (literal ")
